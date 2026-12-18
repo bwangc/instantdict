@@ -21,20 +21,36 @@ python extract_language.py de          # German
 
 **Output**: `data/<lang>.jsonl` - One JSON entry per line
 
-### `build_database.py`
-Builds a clean, compact dictionary from extracted JSONL.
-
-Filters applied:
-- Removes "form-of" entries (e.g., "vis" as "inflection of vivre")
-- Removes "character" entries (alphabet letters)
-- Removes abbreviation-only entries
-- Removes Louisiana-specific definitions
+### `build_web_assets.py` (Recommended one-command build)
+Runs the full pipeline from `data/<lang>.jsonl` and writes all compressed frontend assets to `web/data/`:
 
 ```bash
-python build_database.py fr            # -> data/fr-dict.json
+python3 kaikki-processing-scripts/build_web_assets.py fr
+python3 kaikki-processing-scripts/build_web_assets.py fr --skip-db  # reuse data/fr-dict.json
 ```
 
-**Output**: `data/<lang>-dict.json` - Single JSON with word index
+**Outputs in `web/data/`**:
+- `fr-10k.json.gz` + `fr-10k-forms.json.gz` - Fast-startup 10k subset (~2.5 MB total)
+- `fr-dict.json.gz` - Full frequency-ordered dictionary (~9.7 MB)
+- `fr-forms.json.gz` - Full inflected forms → lemma index (~1.3 MB)
+- `fr-form-audio.json.gz` - Audio URLs for inflected forms (~445 KB)
+- `en-fr.json.gz` - English → French reverse index (~900 KB)
+
+### `build_database.py`
+Builds a clean, compact, frequency-ordered dictionary from extracted JSONL.
+
+Filters applied:
+- Removes "form-of" entries (keeps determiners and pronouns like `vos`, `mes`, `ceux`)
+- Removes "character" entries (alphabet letters)
+- Removes abbreviation-only entries
+- Removes Louisiana-specific, obsolete, and archaic senses
+- Normalizes gender tags (`m`, `f` first) and patches missing offensive tags
+
+```bash
+python3 build_database.py fr            # -> data/fr-dict.json
+```
+
+**Output**: `data/<lang>-dict.json` - Single JSON with frequency-ordered word index
 
 ### `build_10k.py`
 Builds a subset dictionary from the top 10k most common words (based on frequency list).

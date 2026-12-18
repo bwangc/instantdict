@@ -17,15 +17,24 @@ def main():
     with open(base_dir / 'data/fr-dict.json', 'r', encoding='utf-8') as f:
         full_dict = json.load(f)
 
-    # Load frequency list
+    # Load frequency list (with oe -> œ variants)
     print("Loading frequency list...")
     freq_words = []
+    seen = set()
     with open(base_dir / 'french_10k_cleaned.tsv', 'r', encoding='utf-8') as f:
         next(f)  # Skip header
         for line in f:
             parts = line.strip().split('\t')
             if len(parts) >= 2:
-                freq_words.append(parts[1].lower())
+                w = parts[1].lower()
+                if w not in seen:
+                    seen.add(w)
+                    freq_words.append(w)
+                if 'oe' in w:
+                    lig = w.replace('oe', 'œ')
+                    if lig not in seen:
+                        seen.add(lig)
+                        freq_words.append(lig)
 
     print(f"Frequency list has {len(freq_words)} words")
 
@@ -78,19 +87,22 @@ def main():
     size_mb = output_path.stat().st_size / (1024 * 1024)
     print(f"Done! Output size: {size_mb:.1f} MB")
 
-    # Also build forms index
+    # Also build forms index (verbs, adjectives, nouns)
     print("\nBuilding forms index...")
     forms = {}
     for word, entries in words_10k.items():
         for entry in entries:
-            if entry.get('pos') == 'verb' and 'forms' in entry:
+            if entry.get('pos') in ('verb', 'adj', 'noun') and 'forms' in entry:
                 for form_data in entry['forms']:
-                    form = form_data.get('form', '').lower()
-                    if form and form != word:
-                        if form not in forms:
-                            forms[form] = []
-                        if word not in forms[form]:
-                            forms[form].append(word)
+                    form = (form_data.get('form') or '').lower().strip()
+                    if not form or form == word or form == '-':
+                        continue
+                    if len(form) == 1 and form != 'a':
+                        continue
+                    if form not in forms:
+                        forms[form] = []
+                    if word not in forms[form]:
+                        forms[form].append(word)
 
     forms_output = {'forms': forms}
     forms_path = base_dir / 'data/fr-10k-forms.json'

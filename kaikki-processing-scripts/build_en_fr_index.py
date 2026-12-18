@@ -473,11 +473,13 @@ def main():
         if word in final_index:
             print(f"  {word}: {final_index[word][:5]}")
 
-    # Write compressed output
+    # Write compressed output (deterministic gzip header)
     output_path = base_dir / 'web/data/en-fr.json.gz'
     print(f"\nWriting to {output_path}...")
-    with gzip.open(output_path, 'wt', encoding='utf-8') as f:
-        json.dump(final_index, f, ensure_ascii=False, separators=(',', ':'))
+    raw = json.dumps(final_index, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    with open(output_path, 'wb') as raw_f:
+        with gzip.GzipFile(filename='', mode='wb', fileobj=raw_f, compresslevel=9, mtime=0) as f:
+            f.write(raw)
 
     size_kb = output_path.stat().st_size / 1024
     print(f"Done! Output size: {size_kb:.1f} KB")
