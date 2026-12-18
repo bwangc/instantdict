@@ -1,7 +1,7 @@
 # EN→FR Search Algorithm Session Context
 
 ## Project Overview
-This is **Instantdict** (in the `instantverb` repository) — a static French ↔ English dictionary web app with verb conjugation tables, inflected-form reverse lookup, and EN→FR search.
+This is **Instantdict** (`bwangc/instantdict`) — a static French ↔ English dictionary web app with verb conjugation tables, inflected-form reverse lookup, and EN→FR search.
 The unified asset builder is `kaikki-processing-scripts/build_web_assets.py`, which runs `build_database.py` and `build_en_fr_index.py` to generate all compressed assets in `web/data/`.
 
 ## Current Status (Jan 2026)
