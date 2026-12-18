@@ -22,6 +22,27 @@ MISSING_OFFENSIVE_TAGS = {
     'boucaque': ['ethnic', 'offensive', 'slur'],
 }
 
+def load_frequency_ranks(freq_path: Path) -> dict:
+    """Load word frequency ranks (lower = more common), normalizing oe -> œ."""
+    if not freq_path or not freq_path.exists():
+        return {}
+
+    ranks = {}
+    with open(freq_path, 'r', encoding='utf-8') as f:
+        next(f, None)  # Skip header
+        for i, line in enumerate(f):
+            parts = line.strip().split('\t')
+            if len(parts) >= 2:
+                word = parts[1].lower()
+                if word not in ranks:
+                    ranks[word] = i
+                if 'oe' in word:
+                    lig = word.replace('oe', 'œ')
+                    if lig not in ranks:
+                        ranks[lig] = i
+    return ranks
+
+
 def normalize_tags(tags: list) -> list:
     """Normalize tags: m/f first, remove by-personal-gender, shorten gender names."""
     result = []
@@ -56,7 +77,8 @@ def simplify_entry(entry: dict) -> dict:
             continue
         # Skip obsolete/archaic senses
         tags_lower = [t.lower() for t in sense.get('tags', [])]
-        gloss_lower = (sense.get('glosses', [''])[0] or '').lower()
+        glosses = sense.get('glosses') or ['']
+        gloss_lower = (glosses[0] or '').lower()
         if 'obsolete' in tags_lower or 'obsolete' in gloss_lower:
             continue
         if 'archaic' in tags_lower or 'archaic' in gloss_lower:
@@ -143,10 +165,13 @@ def simplify_entry(entry: dict) -> dict:
 
     return result
 
-def build_database(input_path: Path, output_path: Path, lang_code: str):
+def build_database(input_path: Path, output_path: Path, lang_code: str, freq_path: Path = None):
     """Build dictionary database from extracted JSONL."""
 
     print(f"Building database from {input_path}...")
+    freq_ranks = load_frequency_ranks(freq_path)
+    if freq_ranks:
+        print(f"  Loaded {len(freq_ranks):,} frequency ranks from {freq_path.name}")
 
     # Group entries by word
     words = defaultdict(list)
@@ -173,12 +198,12 @@ def build_database(input_path: Path, output_path: Path, lang_code: str):
 
             # Skip entries where all senses are abbreviations
             senses = entry.get('senses', [])
-            if senses and all('abbreviation' in s.get('glosses', [''])[0].lower() for s in senses):
+            if senses and all('abbreviation' in ((s.get('glosses') or [''])[0] or '').lower() for s in senses):
                 continue
 
             # Skip entries where all senses are obsolete or archaic
             def is_obsolete_or_archaic(sense):
-                gloss = sense.get('glosses', [''])[0].lower()
+                gloss = ((sense.get('glosses') or [''])[0] or '').lower()
                 tags = [t.lower() for t in sense.get('tags', [])]
                 return 'obsolete' in gloss or 'obsolete' in tags or 'archaic' in gloss or 'archaic' in tags
             if senses and all(is_obsolete_or_archaic(s) for s in senses):
@@ -216,13 +241,29 @@ def build_database(input_path: Path, output_path: Path, lang_code: str):
 
     print(f"\nProcessed {count:,} entries into {len(words):,} unique words")
 
+    # Order dictionary keys: frequency-ranked words first, then single words before
+    # phrases (shorter before longer, then alphabetical) so autocomplete prioritizes
+    # common vocabulary naturally.
+    INF = 10**9
+    ordered_keys = sorted(
+        words.keys(),
+        key=lambda w: (
+            0 if w in freq_ranks else 1,
+            freq_ranks.get(w, INF),
+            1 if ' ' in w else 0,
+            len(w),
+            w,
+        ),
+    )
+    ordered_words = {w: words[w] for w in ordered_keys}
+
     # Build output structure
     database = {
         'lang': lang_code,
         'version': '1.0',
         'entry_count': count,
-        'word_count': len(words),
-        'words': dict(words)
+        'word_count': len(ordered_words),
+        'words': ordered_words
     }
 
     # Write output
@@ -242,22 +283,29 @@ def main():
                         help='Input JSONL path (default: data/<lang_code>.jsonl)')
     parser.add_argument('--output', '-o', type=Path, default=None,
                         help='Output JSON path (default: data/<lang_code>-dict.json)')
+    parser.add_argument('--freq-list', '-f', type=Path, default=None,
+                        help='Optional frequency TSV path for key ordering')
 
     args = parser.parse_args()
 
-    base_dir = Path(__file__).parent.parent / 'data'
+    repo_root = Path(__file__).parent.parent
+    base_dir = repo_root / 'data'
 
     if args.input is None:
         args.input = base_dir / f'{args.lang_code}.jsonl'
     if args.output is None:
         args.output = base_dir / f'{args.lang_code}-dict.json'
+    if args.freq_list is None and args.lang_code == 'fr':
+        default_freq = repo_root / 'french_10k_cleaned.tsv'
+        if default_freq.exists():
+            args.freq_list = default_freq
 
     if not args.input.exists():
         print(f"Error: Input file not found: {args.input}", file=sys.stderr)
         print(f"Run extract_language.py {args.lang_code} first", file=sys.stderr)
         sys.exit(1)
 
-    build_database(args.input, args.output, args.lang_code)
+    build_database(args.input, args.output, args.lang_code, args.freq_list)
 
 if __name__ == '__main__':
     main()

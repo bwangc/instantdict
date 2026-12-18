@@ -1,8 +1,8 @@
 # EN→FR Search Algorithm Session Context
 
 ## Project Overview
-This is the `instantverb` project - a French dictionary web app with EN→FR reverse lookup.
-The main script is `kaikki-processing-scripts/build_en_fr_index.py` which builds an index from French dictionary glosses.
+This is **Instantdict** (in the `instantverb` repository) — a static French ↔ English dictionary web app with verb conjugation tables, inflected-form reverse lookup, and EN→FR search.
+The unified asset builder is `kaikki-processing-scripts/build_web_assets.py`, which runs `build_database.py` and `build_en_fr_index.py` to generate all compressed assets in `web/data/`.
 
 ## Current Status (Jan 2026)
 
@@ -79,16 +79,21 @@ Exclusions (no start match bonus):
 
 ## Files
 
-- `kaikki-processing-scripts/build_en_fr_index.py` - Main scoring algorithm
-- `kaikki-processing-scripts/test_en_fr.py` - Test suite
-- `web/data/en-fr.json.gz` - Output index file (~900KB)
+- `kaikki-processing-scripts/build_web_assets.py` - Unified builder for all compressed `web/data/*.json.gz` assets
+- `kaikki-processing-scripts/build_database.py` - Frequency-ordered Wiktionary dictionary builder
+- `kaikki-processing-scripts/build_en_fr_index.py` - Main EN→FR scoring algorithm
+- `kaikki-processing-scripts/test_en_fr.py` - EN→FR quality regression test suite
+- `kaikki-processing-scripts/verify_web.mjs` - Headless Chrome E2E verification suite
+- `web/index.html` - Instantdict frontend (two-stage loading, pre-indexed FR/EN autocomplete, URL routing, English stemming)
+- `web/data/*.json.gz` - Compressed frontend assets (~3.4 MB Stage 1 startup; ~14.4 MB total)
 
-## How to Test
+## How to Build & Test
 
 ```bash
 cd /Users/bwang/Documents/CC/instantverb
-python3 kaikki-processing-scripts/build_en_fr_index.py  # Rebuild index
-python3 kaikki-processing-scripts/test_en_fr.py          # Run tests
+python3 kaikki-processing-scripts/build_web_assets.py fr  # Rebuild all web/data/*.json.gz assets
+python3 kaikki-processing-scripts/test_en_fr.py           # Run EN→FR quality tests
+node kaikki-processing-scripts/verify_web.mjs             # Run headless Chrome E2E suite
 ```
 
 ## Known Limitations
