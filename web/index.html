@@ -11,6 +11,11 @@
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+    <div class="lang-switcher" id="langSwitcher" role="radiogroup" aria-label="Dictionary language">
+        <button type="button" class="lang-seg active" data-dict-lang="fr" role="radio" aria-checked="true" title="French ↔ English dictionary">FR</button>
+        <button type="button" class="lang-seg" data-dict-lang="es" role="radio" aria-checked="false" title="Spanish ↔ English dictionary">ES</button>
+    </div>
+
     <nav class="top-bar" aria-label="Tools">
         <button type="button" class="top-btn" id="savedOpenBtn" title="Saved words & Anki export">
             <span>★ Saved</span>
@@ -122,6 +127,7 @@
         </div>
     </div>
 
+    <div id="conjTooltip" class="conj-tooltip" role="tooltip" aria-hidden="true"></div>
     <script src="app.js" defer></script>
 </body>
 </html>

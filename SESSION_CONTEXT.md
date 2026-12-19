@@ -1,12 +1,12 @@
 # EN→FR Search Algorithm Session Context
 
 ## Project Overview
-This is **Instantdict** (`bwangc/instantdict`) — a static French ↔ English dictionary web app with verb conjugation tables, inflected-form reverse lookup, and EN→FR search.
-The unified asset builder is `kaikki-processing-scripts/build_web_assets.py`, which runs `build_database.py` and `build_en_fr_index.py` to generate all compressed assets in `web/data/`.
+This is **Instantdict** (`bwangc/instantdict`) — a static, offline-capable **French ↔ English** and **Spanish ↔ English** dictionary web app with interactive conjugation tables + mouseover tense/irregularity explanations, inflected-form reverse lookup, paste-a-sentence interlinear breakdown, conjugation drill, Anki export, and EN→FR / EN→ES reverse search.
+The unified asset builder is `kaikki-processing-scripts/build_web_assets.py`, which runs `build_database.py` and `build_en_fr_index.py` for any supported language (`fr`, `es`) to generate all compressed assets in `web/data/`.
 
-## Current Status (Jan 2026)
+## Current Status
 
-The algorithm is working well. Test suite passes all checks:
+Both French (`fr`) and Spanish (`es`, lazy-loaded on demand via the `FR | ES` switcher) pass all automated quality and E2E checks:
 - Noise words filtered (did, does, has, etc.)
 - Base verbs work (do→faire, be→être, have→avoir)
 - Common words return results
@@ -79,21 +79,24 @@ Exclusions (no start match bonus):
 
 ## Files
 
-- `kaikki-processing-scripts/build_web_assets.py` - Unified builder for all compressed `web/data/*.json.gz` assets
-- `kaikki-processing-scripts/build_database.py` - Frequency-ordered Wiktionary dictionary builder
-- `kaikki-processing-scripts/build_en_fr_index.py` - Main EN→FR scoring algorithm
-- `kaikki-processing-scripts/test_en_fr.py` - EN→FR quality regression test suite
-- `kaikki-processing-scripts/verify_web.mjs` - Headless Chrome E2E verification suite
-- `web/index.html` - Instantdict frontend (two-stage loading, pre-indexed FR/EN autocomplete, URL routing, English stemming)
-- `web/data/*.json.gz` - Compressed frontend assets (~3.4 MB Stage 1 startup; ~14.4 MB total)
+- `kaikki-processing-scripts/build_web_assets.py` - Unified builder for all compressed `web/data/<lang>-*.json.gz` assets (`fr`, `es`)
+- `kaikki-processing-scripts/build_database.py` - Frequency-ordered Wiktionary dictionary builder (with French & Spanish filters, reflexive `-se` synthesis, clitic filtering)
+- `kaikki-processing-scripts/build_en_fr_index.py` - Reverse EN→target scoring algorithm (`fr` default, `--lang es` for Spanish)
+- `kaikki-processing-scripts/test_en_fr.py` - EN→FR quality regression test suite (8/8 checks)
+- `kaikki-processing-scripts/test_en_es.py` - EN→ES quality & asset integrity regression test suite (10/10 checks)
+- `kaikki-processing-scripts/verify_web.mjs` - Headless Chromium E2E verification suite (10/10 FR + ES desktop & mobile checks)
+- `web/index.html`, `web/styles.css`, `web/app.js`, `web/sw.js` - Instantdict PWA frontend (lazy multi-language `FR | ES`, two-stage loading, Auto/target/EN search, interactive conjugations with mouseover explanations, sentence gloss, drill, saved deck & Anki TSV export)
+- `web/data/*.json.gz` - Compressed frontend assets (FR ~3.4 MB Stage 1 / ~14.4 MB total; ES lazy-loaded ~3.7 MB Stage 1 / ~17.3 MB total)
 
 ## How to Build & Test
 
 ```bash
 cd /Users/bwang/Documents/CC/instantverb
-python3 kaikki-processing-scripts/build_web_assets.py fr  # Rebuild all web/data/*.json.gz assets
-python3 kaikki-processing-scripts/test_en_fr.py           # Run EN→FR quality tests
-node kaikki-processing-scripts/verify_web.mjs             # Run headless Chrome E2E suite
+python3 kaikki-processing-scripts/build_web_assets.py fr  # Rebuild French web/data/ assets
+python3 kaikki-processing-scripts/build_web_assets.py es  # Rebuild Spanish web/data/ assets
+python3 kaikki-processing-scripts/test_en_fr.py           # Run EN→FR quality tests (8/8)
+python3 kaikki-processing-scripts/test_en_es.py           # Run EN→ES quality & asset tests (10/10)
+node kaikki-processing-scripts/verify_web.mjs             # Run headless Chromium E2E suite (10/10)
 ```
 
 ## Known Limitations

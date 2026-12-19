@@ -44,9 +44,11 @@ body {
     backdrop-filter: blur(8px);
     border: 1px solid var(--border);
     color: var(--text-muted);
-    padding: 6px 12px;
+    height: 32px;
+    padding: 0 12px;
     border-radius: 16px;
     font-size: 0.8rem;
+    line-height: 1;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
@@ -71,6 +73,64 @@ body {
 
 .top-btn .badge-count:empty {
     display: none;
+}
+
+/* Dictionary language */
+.lang-switcher {
+    position: fixed;
+    top: 14px;
+    left: 18px;
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    height: 32px;
+    padding: 2px;
+    background: rgba(37, 37, 66, 0.85);
+    backdrop-filter: blur(8px);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+}
+
+.lang-seg {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 100%;
+    padding: 0;
+    border: none;
+    border-radius: 13px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.4px;
+    cursor: pointer;
+    transition: background-color 0.15s, color 0.15s;
+}
+
+.lang-seg:hover {
+    background: var(--accent-soft);
+    color: var(--text);
+}
+
+.lang-seg.active {
+    background: var(--accent-mid);
+    color: var(--accent);
+}
+
+.lang-seg:focus-visible {
+    outline: 2px solid var(--accent);
+}
+
+.lang-seg.loading {
+    cursor: progress;
+    animation: lang-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes lang-pulse {
+    50% { opacity: 0.64; }
 }
 
 /* Hero search container */
@@ -252,6 +312,11 @@ h1:hover {
     color: #6ee7b7;
 }
 
+.sugg-lang.es, .saved-lang-pill.es {
+    background: rgba(251, 146, 60, 0.12);
+    color: #fdba90;
+}
+
 /* Recent searches row on home screen */
 .recent-bar {
     display: flex;
@@ -332,7 +397,7 @@ h1:hover {
 #result {
     margin-top: 20px;
     width: 100%;
-    max-width: 780px;
+    max-width: 840px;
     padding-bottom: 40px;
 }
 
@@ -534,22 +599,49 @@ h1:hover {
 }
 
 /* Interactive conjugation tables */
+.conjugation-tables-outer {
+    position: relative;
+    margin: 8px 0 14px 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+}
+
+/* Anchor the fade to the scroll row so even a multiline hint stays clear. */
+.conjugation-tables-outer::after {
+    content: '';
+    position: absolute;
+    grid-row: 1 / 2;
+    inset: 0 0 0 auto;
+    width: 32px;
+    z-index: 1;
+    background: linear-gradient(to right, transparent, var(--surface));
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.16s ease;
+}
+
+.conjugation-tables-outer.has-overflow-right::after {
+    opacity: 1;
+}
+
 .conjugation-tables-wrap {
+    grid-row: 1;
     overflow-x: auto;
     max-width: 100%;
-    margin: 6px 0 14px 0;
     -webkit-overflow-scrolling: touch;
 }
 
 .conjugation-tables {
-    display: inline-flex;
+    display: flex;
     flex-direction: column;
-    min-width: max-content;
+    width: max-content;
+    min-width: 100%;
 }
 
 .conjugation-tables table {
+    width: 100%;
     border-collapse: collapse;
-    font-size: 14px;
+    font-size: 13.5px;
 }
 
 .conjugation-tables table:first-child {
@@ -557,29 +649,66 @@ h1:hover {
 }
 
 .conjugation-tables th, .conjugation-tables td {
-    padding: 7px 10px;
+    padding: 7px 8px;
     text-align: left;
     white-space: nowrap;
 }
 
+.conjugation-tables col.col-person,
+.conjugation-tables :is(th, td):first-child {
+    width: min(156px, calc(var(--conj-col0-ch, 11) * 0.66em + 18px));
+    max-width: 156px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Keep sticky cells opaque as forms slide under them. */
+.conjugation-tables tr { background: var(--surface); }
+.conjugation-tables tr.zebra { background: #2c2c4c; }
+.conjugation-tables tbody tr:hover { background: #323254; }
+
+.conjugation-tables :is(th, td):first-child {
+    left: 0;
+    z-index: 2;
+    background: inherit;
+}
+
+.conjugation-tables-outer.is-scrollable :is(th, td):first-child {
+    position: sticky;
+}
+
+@media (max-width: 680px) {
+    .conjugation-tables :is(th, td):first-child { position: sticky; }
+}
+
+.conjugation-tables-outer.has-overflow-left :is(th, td):first-child {
+    box-shadow: 5px 0 8px -5px rgba(8, 8, 26, 0.7);
+}
+
 .conjugation-tables th {
     color: var(--accent);
-    border-bottom: 1px solid var(--accent);
+    border-bottom: 1px solid rgba(165, 180, 252, 0.36);
 }
 
 .conjugation-tables .inf-cell {
     font-style: italic;
-    border-bottom: none;
 }
 
-.conjugation-tables tr.zebra {
-    background: rgba(255, 255, 255, 0.03);
+.conj-th-tip {
+    cursor: help;
+    text-underline-offset: 3px;
 }
 
-.conjugation-tables .person-label {
-    color: var(--accent);
+.conj-th-tip:hover, .conj-th-tip:focus-visible {
+    text-decoration: underline dotted;
 }
 
+.conj-th-tip:focus-visible, .conj-cell:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.conjugation-tables .person-label,
 .conjugation-tables .irregular {
     color: var(--accent);
 }
@@ -591,29 +720,181 @@ h1:hover {
 }
 
 .conj-cell.has-audio {
+    padding-right: 18px;
     cursor: pointer;
 }
 
-.conj-cell.has-audio:hover {
+.conj-cell.has-audio:hover, .conj-cell.has-audio:focus-visible {
     background: rgba(165, 180, 252, 0.14);
 }
 
-.conj-cell.has-audio:hover::after {
-    content: ' ▸';
+.conj-cell.has-audio::after {
+    content: '▸';
+    position: absolute;
+    right: 5px;
+    top: 50%;
+    transform: translateY(-50%);
     font-size: 0.7rem;
     color: var(--accent);
-    opacity: 0.75;
+    opacity: 0.55;
+    transition: opacity 0.12s;
+}
+
+.conj-cell.has-audio:is(:hover, :focus)::after {
+    opacity: 1;
+}
+
+.conj-cell.matched-form.has-audio::after {
+    color: var(--text);
+    opacity: 0.85;
 }
 
 .conj-cell.matched-form {
-    background: rgba(165, 180, 252, 0.22);
-    box-shadow: inset 0 0 0 1px rgba(165, 180, 252, 0.55);
+    background: var(--accent-mid);
+    box-shadow: inset 0 0 0 1px rgba(165, 180, 252, 0.45),
+                0 0 10px rgba(165, 180, 252, 0.12);
 }
 
 .conj-hint {
+    grid-row: 2;
     font-size: 0.74rem;
-    color: var(--text-dim);
+    color: #8b90b0;
     margin-top: 6px;
+}
+
+@media (hover: none), (max-width: 600px) {
+    .conj-hint { display: none; }
+}
+
+/* Shared conjugation tooltip */
+.conj-tooltip {
+    position: fixed;
+    z-index: 60;
+    pointer-events: none;
+    width: max-content;
+    max-width: min(284px, 100vw - 24px);
+    padding: 11px 13px;
+    background: #15152a;
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--accent);
+    border-radius: 10px;
+    box-shadow: 0 8px 20px rgba(6, 6, 20, 0.42), 0 1px 4px rgba(6, 6, 20, 0.24);
+    font-size: 0.8rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 110ms cubic-bezier(0.2, 0.8, 0.2, 1),
+                transform 110ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.conj-tooltip.below { transform: translateY(-4px); }
+
+.conj-tooltip.visible {
+    opacity: 1;
+    transform: translateY(0);
+}
+
+.conj-tooltip::before {
+    content: '';
+    position: absolute;
+    left: var(--arrow-x, 50%);
+    bottom: -6px;
+    width: 10px;
+    height: 10px;
+    box-sizing: border-box;
+    background: inherit;
+    border: solid var(--border);
+    border-width: 0 1px 1px 0;
+    transform: translateX(-50%) rotate(45deg);
+}
+
+.conj-tooltip.below::before {
+    top: -6px;
+    bottom: auto;
+    border-color: var(--accent);
+    border-width: 2px 0 0 2px;
+}
+
+.tip-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 5px;
+}
+
+.tip-title, .tip-form {
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--accent);
+}
+
+.tip-pronoun { color: #d6daf0; }
+
+.tip-ipa {
+    font: 0.74rem ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--text-muted);
+    margin-left: 3px;
+}
+
+.tip-meta {
+    margin-top: 3px;
+    color: var(--text-muted);
+    font-size: 0.65rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+}
+
+.tip-body {
+    margin-top: 6px;
+    color: #d6daf0;
+}
+
+.tip-cue {
+    margin-top: 2px;
+    color: #a2acd9;
+    font-style: italic;
+}
+
+.tip-reason {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    margin-top: 7px;
+    font-size: 0.76rem;
+    color: #d6daf0;
+}
+
+.tip-reason::before {
+    content: '';
+    flex: 0 0 6px;
+    height: 6px;
+    margin-top: 0.48em;
+    border-radius: 50%;
+}
+
+.tip-reason.regular::before { background: var(--success); }
+.tip-reason.irregular::before { background: var(--accent); }
+
+.tip-extra {
+    margin-top: 4px;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.tip-audio {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--accent-soft);
+    font-size: 0.72rem;
+    color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .lang-seg.loading { animation: none; }
+    .lang-seg, .conj-tooltip, .conjugation-tables-outer::after,
+    .conj-cell, .conj-cell.has-audio::after { transition: none; }
 }
 
 /* Lexical links (Synonyms, Antonyms, Expressions, Related) */
@@ -1031,6 +1312,17 @@ h1:hover {
     font-weight: 500;
 }
 
+.saved-lang-pill {
+    flex-shrink: 0;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 0.64rem;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+}
+
 .saved-item-meta {
     font-size: 0.78rem;
     color: var(--text-dim);
@@ -1197,13 +1489,16 @@ kbd {
 @media (max-width: 600px) {
     body { padding: 14px; }
     .top-bar { top: 10px; right: 12px; gap: 6px; }
-    .top-btn { padding: 5px 9px; font-size: 0.75rem; }
+    .top-btn { height: 28px; padding: 0 9px; font-size: 0.75rem; }
+    .lang-switcher { top: 10px; left: 12px; height: 28px; }
+    .lang-seg { width: 32px; font-size: 0.7rem; }
     .search-container { margin-top: 16vh; }
     .search-container.has-results { margin-top: 44px; }
     h1 { font-size: 2.5rem; margin-bottom: 20px; }
     #search { font-size: 1rem; padding: 12px 18px; padding-right: 104px; }
     .entry { padding: 16px; }
-    .conjugation-tables th, .conjugation-tables td { padding: 6px 9px; font-size: 13px; }
+    .conjugation-tables table { font-size: 13px; }
+    .conjugation-tables th, .conjugation-tables td { padding: 6px 8px; }
     .star-btn { margin-left: 0; }
     .drill-input { width: 170px; }
 }
