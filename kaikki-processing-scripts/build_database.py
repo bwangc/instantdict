@@ -22,6 +22,49 @@ MISSING_OFFENSIVE_TAGS = {
     'boucaque': ['ethnic', 'offensive', 'slur'],
 }
 
+VULGAR_TAGS = {'vulgar', 'offensive', 'slur', 'ethnic'}
+
+# Verified Lingua Libre / Wikimedia Commons speaker region cues
+FR_SPEAKERS = (
+    '-WikiLucas00-', '-LoquaxFR-', '-Poslovitch-', '-Lepticed7-',
+    '-GrandCelinien-', '-Lyokoï-', '-Pamputt-', '-Mecanautes-',
+    '-Bananax47-', '-Benoît Prieur-', '-Jérémy-', '-0x010C-',
+    '-T. Le Berre-', '-Penegal-', '-Opsylac-',
+)
+
+
+def detect_audio_region(sound: dict):
+    """Detect regional accent code ('FR', 'QC', 'CH') from Wikimedia/Lingua Libre metadata."""
+    audio_name = sound.get('audio') or ''
+    text = (sound.get('text') or '').lower()
+
+    if (audio_name.startswith(('Qc-', 'QC-', 'FR QC'))
+            or '-DenisdeShawi-' in audio_name
+            or any(k in text for k in ('canada', 'québec', 'quebec'))):
+        return 'QC'
+    if '-DSwissK-' in audio_name or any(k in text for k in ('switzerland', 'suisse')):
+        return 'CH'
+    if (audio_name.startswith(('Fr-', 'FR-', 'fr-'))
+            or any(sp in audio_name for sp in FR_SPEAKERS)
+            or any(k in text for k in ('france', 'paris', 'lyon', 'vosges', 'standard french'))):
+        return 'FR'
+    return None
+
+
+def extract_linked_words(items: list) -> list:
+    """Extract lowercase word strings from Wiktionary derived/related/synonym arrays."""
+    out = []
+    seen = set()
+    for item in items or []:
+        w = item.get('word') if isinstance(item, dict) else (item if isinstance(item, str) else None)
+        if not w:
+            continue
+        w_clean = w.strip().lower()
+        if w_clean and w_clean not in seen:
+            seen.add(w_clean)
+            out.append(w_clean)
+    return out
+
 def load_frequency_ranks(freq_path: Path) -> dict:
     """Load word frequency ranks (lower = more common), normalizing oe -> œ."""
     if not freq_path or not freq_path.exists():
@@ -115,11 +158,59 @@ def simplify_entry(entry: dict) -> dict:
             result['ipa'] = sound['ipa']
             break
 
-    # Audio URL (first one only)
+    # Audio URLs: pick primary (prefer FR) + optional extra regional accents (QC, CH)
+    regional_urls = {}
+    fallback_audio = None
     for sound in entry.get('sounds', []):
-        if 'mp3_url' in sound:
-            result['audio'] = sound['mp3_url']
-            break
+        url = sound.get('mp3_url')
+        if not url:
+            continue
+        if fallback_audio is None:
+            fallback_audio = url
+        reg = detect_audio_region(sound)
+        if reg and reg not in regional_urls:
+            regional_urls[reg] = url
+
+    primary_audio = regional_urls.get('FR') or fallback_audio
+    if primary_audio:
+        result['audio'] = primary_audio
+        # Store additional distinct regional recordings only (e.g., QC, CH alongside FR)
+        extra_ra = {}
+        if 'FR' in regional_urls:
+            for reg in ('QC', 'CH'):
+                if reg in regional_urls and regional_urls[reg] != primary_audio:
+                    extra_ra[reg] = regional_urls[reg]
+        elif len(regional_urls) >= 2:
+            for reg in ('FR', 'QC', 'CH'):
+                if reg in regional_urls and regional_urls[reg] != primary_audio:
+                    extra_ra[reg] = regional_urls[reg]
+        if extra_ra:
+            result['ra'] = extra_ra
+
+    # Raw lexical links (filtered against final dictionary in post-pass)
+    raw_syn = extract_linked_words(entry.get('synonyms', []))
+    for sense in entry.get('senses', []):
+        for w in extract_linked_words(sense.get('synonyms', [])):
+            if w not in raw_syn:
+                raw_syn.append(w)
+    if raw_syn:
+        result['_syn'] = raw_syn
+
+    raw_ant = extract_linked_words(entry.get('antonyms', []))
+    for sense in entry.get('senses', []):
+        for w in extract_linked_words(sense.get('antonyms', [])):
+            if w not in raw_ant:
+                raw_ant.append(w)
+    if raw_ant:
+        result['_ant'] = raw_ant
+
+    raw_der = extract_linked_words(entry.get('derived', []))
+    if raw_der:
+        result['_der'] = raw_der
+
+    raw_rel = extract_linked_words(entry.get('related', []))
+    if raw_rel:
+        result['_rel'] = raw_rel
 
     # Etymology
     if 'etymology_text' in entry:
@@ -241,10 +332,89 @@ def build_database(input_path: Path, output_path: Path, lang_code: str, freq_pat
 
     print(f"\nProcessed {count:,} entries into {len(words):,} unique words")
 
+    # Post-pass: resolve lexical links (synonyms, antonyms, derived expressions, related)
+    # strictly against words present in our final dictionary, keeping vulgar words out
+    # of non-vulgar entries.
+    valid_words = set(words.keys())
+    vulgar_words = set()
+    for w, entries in words.items():
+        for e in entries:
+            for s in e.get('senses', []):
+                if set(s.get('tags', [])) & VULGAR_TAGS:
+                    vulgar_words.add(w)
+                    break
+
+    INF = 10**9
+    ra_entries = 0
+    syn_entries = 0
+    der_entries = 0
+    rel_entries = 0
+
+    for w, entries in words.items():
+        w_is_vulgar = w in vulgar_words
+        for e in entries:
+            if e.get('ra'):
+                ra_entries += 1
+
+            used = {w}
+
+            def filter_links(raw_list, limit, prefer_phrases=False):
+                cands = [
+                    x for x in raw_list
+                    if x in valid_words and x not in used and (w_is_vulgar or x not in vulgar_words)
+                ]
+                if not cands:
+                    return []
+                if prefer_phrases:
+                    cands.sort(key=lambda x: (
+                        0 if x in freq_ranks else (1 if (' ' in x or "'" in x) else 2),
+                        freq_ranks.get(x, INF),
+                        len(x),
+                        x,
+                    ))
+                else:
+                    cands.sort(key=lambda x: (
+                        0 if x in freq_ranks else 1,
+                        freq_ranks.get(x, INF),
+                        len(x),
+                        x,
+                    ))
+                picked = cands[:limit]
+                used.update(picked)
+                return picked
+
+            raw_syn = e.pop('_syn', None)
+            if raw_syn:
+                syn = filter_links(raw_syn, 6)
+                if syn:
+                    e['syn'] = syn
+                    syn_entries += 1
+
+            raw_ant = e.pop('_ant', None)
+            if raw_ant:
+                ant = filter_links(raw_ant, 4)
+                if ant:
+                    e['ant'] = ant
+
+            raw_der = e.pop('_der', None)
+            if raw_der:
+                der = filter_links(raw_der, 10, prefer_phrases=True)
+                if der:
+                    e['der'] = der
+                    der_entries += 1
+
+            raw_rel = e.pop('_rel', None)
+            if raw_rel:
+                rel = filter_links(raw_rel, 6)
+                if rel:
+                    e['rel'] = rel
+                    rel_entries += 1
+
+    print(f"  Enriched entries: {ra_entries:,} regional-audio, {syn_entries:,} syn, {der_entries:,} derived, {rel_entries:,} related")
+
     # Order dictionary keys: frequency-ranked words first, then single words before
     # phrases (shorter before longer, then alphabetical) so autocomplete prioritizes
     # common vocabulary naturally.
-    INF = 10**9
     ordered_keys = sorted(
         words.keys(),
         key=lambda w: (
