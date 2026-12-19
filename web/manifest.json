@@ -1,0 +1,18 @@
+{
+  "name": "Instantdict — French ↔ English Dictionary",
+  "short_name": "Instantdict",
+  "description": "Fast, offline-capable French ↔ English dictionary with smart irregular verb conjugations, audio, and sentence glossing.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1a1a2e",
+  "theme_color": "#1a1a2e",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
