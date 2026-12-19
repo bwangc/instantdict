@@ -29,6 +29,19 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import build_database
 import build_en_fr_index
 
+FREQ_FILES = {
+    'fr': 'french_10k_cleaned.tsv',
+    'es': 'spanish_10k_cleaned.tsv',
+}
+
+COMMON_ES_REFLEXIVE_VERBS = (
+    'llamarse', 'irse', 'levantarse', 'acordarse', 'sentarse', 'quedarse',
+    'ponerse', 'hacerse', 'darse', 'sentirse', 'dormirse', 'olvidarse',
+    'casarse', 'ducharse', 'vestirse', 'despertarse', 'acostarse', 'bañarse',
+    'lavarse', 'reírse', 'preocuparse', 'divertirse', 'encontrarse', 'parecerse',
+    'atreverse', 'enterarse', 'quejarse', 'arrepentirse',
+)
+
 
 def write_json_gz(path: Path, data: dict) -> float:
     """Write compact UTF-8 JSON gzipped with deterministic mtime=0."""
@@ -82,8 +95,8 @@ def build_form_audio_index(jsonl_path: Path, valid_forms: set) -> dict:
     return form_audio
 
 
-def build_10k_subset(full_dict: dict, freq_path: Path) -> dict:
-    """Extract top-10k frequency subset (with oe->œ variants and s'en verbs)."""
+def build_10k_subset(full_dict: dict, freq_path: Path, lang_code: str = 'fr') -> dict:
+    """Extract top-10k frequency subset (plus s'en verbs for fr / reflexive -se verbs for es)."""
     freq_words = []
     seen = set()
     with open(freq_path, 'r', encoding='utf-8') as f:
@@ -107,15 +120,26 @@ def build_10k_subset(full_dict: dict, freq_path: Path) -> dict:
         if w in all_words:
             words_10k[w] = all_words[w]
 
-    # Include s'en [verb] entries when base verb is in 10k
-    for w, entries in all_words.items():
-        if w.startswith("s'en ") and w not in words_10k:
-            parts = w.split()
-            if len(parts) >= 2 and parts[1] in words_10k:
+    if lang_code == 'fr':
+        # Include s'en [verb] entries when base verb is in 10k
+        for w, entries in all_words.items():
+            if w.startswith("s'en ") and w not in words_10k:
+                parts = w.split()
+                if len(parts) >= 2 and parts[1] in words_10k:
+                    words_10k[w] = entries
+    elif lang_code == 'es':
+        # Include common reflexive -se verbs (and any -se verb whose base verb is in 10k)
+        for w in COMMON_ES_REFLEXIVE_VERBS:
+            if w in all_words and w not in words_10k:
+                words_10k[w] = all_words[w]
+        for w, entries in all_words.items():
+            if (w not in words_10k and ' ' not in w and w.endswith('se')
+                    and len(w) >= 4 and w[:-2] in words_10k
+                    and any(e.get('pos') == 'verb' for e in entries)):
                 words_10k[w] = entries
 
     return {
-        'lang': full_dict.get('lang', 'fr'),
+        'lang': full_dict.get('lang', lang_code),
         'version': full_dict.get('version', '1.0'),
         'word_count': len(words_10k),
         'words': words_10k,
@@ -134,7 +158,8 @@ def main():
     web_data_dir = REPO_ROOT / 'web' / 'data'
     jsonl_path = data_dir / f'{lang}.jsonl'
     dict_json_path = data_dir / f'{lang}-dict.json'
-    freq_path = REPO_ROOT / 'french_10k_cleaned.tsv' if lang == 'fr' else None
+    freq_name = FREQ_FILES.get(lang)
+    freq_path = (REPO_ROOT / freq_name) if freq_name else None
 
     if args.skip_db and dict_json_path.exists():
         print(f"Loading existing {dict_json_path}...")
@@ -168,7 +193,7 @@ def main():
 
     # 4. 10k fast-startup subset + 10k forms index
     if freq_path and freq_path.exists():
-        dict_10k = build_10k_subset(full_dict, freq_path)
+        dict_10k = build_10k_subset(full_dict, freq_path, lang)
         dict_10k_gz = web_data_dir / f'{lang}-10k.json.gz'
         kb = write_json_gz(dict_10k_gz, dict_10k)
         print(f"Wrote {dict_10k_gz.relative_to(REPO_ROOT)} ({dict_10k['word_count']:,} words, {kb / 1024:.2f} MB)")
@@ -178,10 +203,10 @@ def main():
         kb = write_json_gz(forms_10k_gz, forms_10k)
         print(f"Wrote {forms_10k_gz.relative_to(REPO_ROOT)} ({len(forms_10k['forms']):,} forms, {kb:.1f} KB)")
 
-    # 5. EN -> FR reverse index
-    if lang == 'fr':
-        print("\nRebuilding EN->FR reverse index...")
-        build_en_fr_index.main()
+    # 5. EN -> <lang> reverse index
+    if lang in ('fr', 'es'):
+        print(f"\nRebuilding EN->{lang.upper()} reverse index...")
+        build_en_fr_index.main(lang)
 
 
 if __name__ == '__main__':

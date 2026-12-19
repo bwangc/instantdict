@@ -1,4 +1,4 @@
-const CACHE_NAME = 'instantdict-v2';
+const CACHE_NAME = 'instantdict-v3';
 const SHELL_ASSETS = [
     './',
     './index.html',
@@ -29,7 +29,7 @@ self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
     if (url.origin !== self.location.origin) return;
 
-    // Dictionary .json.gz assets: cache-first for instant offline loads
+    // Dictionary .json.gz assets (FR, ES, etc.): cache-first lazily for instant offline loads
     if (url.pathname.endsWith('.json.gz')) {
         event.respondWith(
             caches.open(CACHE_NAME).then(async (cache) => {

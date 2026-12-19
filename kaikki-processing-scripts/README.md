@@ -26,15 +26,16 @@ Runs the full pipeline from `data/<lang>.jsonl` and writes all compressed fronte
 
 ```bash
 python3 kaikki-processing-scripts/build_web_assets.py fr
-python3 kaikki-processing-scripts/build_web_assets.py fr --skip-db  # reuse data/fr-dict.json
+python3 kaikki-processing-scripts/build_web_assets.py es
+python3 kaikki-processing-scripts/build_web_assets.py es --skip-db  # reuse data/es-dict.json
 ```
 
-**Outputs in `web/data/`**:
-- `fr-10k.json.gz` + `fr-10k-forms.json.gz` - Fast-startup 10k subset (~2.5 MB total)
-- `fr-dict.json.gz` - Full frequency-ordered dictionary (~9.7 MB)
-- `fr-forms.json.gz` - Full inflected forms → lemma index (~1.3 MB)
-- `fr-form-audio.json.gz` - Audio URLs for inflected forms (~445 KB)
-- `en-fr.json.gz` - English → French reverse index (~900 KB)
+**Outputs in `web/data/` (per language `<lang>` = `fr` | `es`)**:
+- `<lang>-10k.json.gz` + `<lang>-10k-forms.json.gz` - Fast-startup 10k subset (~2.5–2.8 MB)
+- `<lang>-dict.json.gz` - Full frequency-ordered dictionary (~9.7–11.4 MB)
+- `<lang>-forms.json.gz` - Full inflected forms → lemma index (~1.3–2.1 MB)
+- `<lang>-form-audio.json.gz` - Audio URLs for inflected forms
+- `en-<lang>.json.gz` - English → target reverse index (~900–970 KB)
 
 ### `build_database.py`
 Builds a clean, compact, frequency-ordered dictionary from extracted JSONL.
@@ -66,9 +67,10 @@ python build_10k.py                    # -> data/fr-10k.json, data/fr-10k-forms.
 
 ## Processed Languages
 
-| Lang | Code | Entries | Words | Dict Size | 10k Size |
-|------|------|---------|-------|-----------|----------|
-| French | fr | 99,539 | 92,283 | 68 MB | 16 MB |
+| Lang | Code | Entries | Words | Dict `.json.gz` | 10k `.json.gz` |
+|------|------|---------|-------|-----------------|----------------|
+| French | fr | 99,539 | 92,283 | 9.7 MB | 2.1 MB |
+| Spanish | es | 116,335 | 105,072 | 11.4 MB | 2.35 MB |
 
 ## Output Format
 

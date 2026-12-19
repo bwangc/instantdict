@@ -1,21 +1,45 @@
 #!/usr/bin/env python3
 """
-Build English → French reverse index from dictionary.
+Build English → Target Language reverse index from dictionary (supports fr, es, etc.).
 
 Prioritizes:
-1. Single-word French entries over phrases
+1. Single-word entries over phrases
 2. Glosses that start with the English word
-3. Common/frequent French words (using frequency list)
+3. Common/frequent words (using frequency list)
 
 Usage:
-    python build_en_fr_index.py
+    python build_en_fr_index.py          # defaults to fr
+    python build_en_fr_index.py es       # builds web/data/en-es.json.gz
+    python build_en_fr_index.py --lang es
 """
 
+import argparse
 import json
 import gzip
 import re
 from pathlib import Path
 from collections import defaultdict
+
+FREQ_FILES = {
+    'fr': 'french_10k_cleaned.tsv',
+    'es': 'spanish_10k_cleaned.tsv',
+}
+
+# English queries whose canonical translation is an interjection (do not penalize pos=='intj')
+INTERJECTION_QUERIES = {
+    'hello', 'hi', 'hey', 'goodbye', 'bye', 'farewell', 'please',
+    'thanks', 'thank', 'sorry', 'yes', 'no', 'welcome', 'cheers',
+    'bravo', 'ouch', 'wow',
+}
+
+# Narrow regional/dialect tags in Spanish Wiktionary; mildly penalized so pan-Spanish words rank #1
+ES_NARROW_REGION_TAGS = {
+    'Argentina', 'Bolivia', 'Chile', 'Colombia', 'Costa-Rica', 'Cuba',
+    'Dominican-Republic', 'Ecuador', 'El-Salvador', 'Guatemala', 'Honduras',
+    'Mexico', 'Nicaragua', 'Panama', 'Paraguay', 'Peru', 'Philippines',
+    'Puerto-Rico', 'Rioplatense', 'Spain', 'Uruguay', 'Venezuela',
+    'Andalusia', 'Canary-Islands', 'Caribbean', 'Central-America',
+}
 
 # Tags that indicate vulgar/offensive content in dictionary entries
 # Note: 'derogatory' is too broad (638 words including bled, bœuf, aboyer)
@@ -65,14 +89,14 @@ ENGLISH_STOPWORDS = {
     'up', 'out', 'off',  # phrasal verb particles
 }
 
-def extract_english_words(gloss):
+def extract_english_words(gloss, split_slash=False):
     """Extract meaningful English words from a gloss."""
     # Remove parenthetical content like "(something)"
     gloss_clean = re.sub(r'\([^)]*\)', '', gloss)
     # Remove quotes
     gloss_clean = re.sub(r'["\']', '', gloss_clean)
     # Split on common delimiters
-    gloss_clean = re.sub(r'[,;:]', ' ', gloss_clean)
+    gloss_clean = re.sub(r'[,;:/]' if split_slash else r'[,;:]', ' ', gloss_clean)
 
     gloss_words = gloss_clean.split()
 
@@ -173,9 +197,10 @@ def build_synonym_map():
 
 SYNONYMS = build_synonym_map()
 
-def load_frequency_ranks(base_dir):
-    """Load French word frequency ranks (lower = more common)."""
-    freq_path = base_dir / 'french_10k_cleaned.tsv'
+def load_frequency_ranks(base_dir, lang_code='fr'):
+    """Load word frequency ranks (lower = more common)."""
+    freq_name = FREQ_FILES.get(lang_code, f'{lang_code}_10k_cleaned.tsv')
+    freq_path = base_dir / freq_name
     if not freq_path.exists():
         return {}
 
@@ -187,40 +212,57 @@ def load_frequency_ranks(base_dir):
             if len(parts) >= 2:
                 word = parts[1].lower()
                 ranks[word] = i
-                # Also add œ/oe variants (freq list uses oe, dict uses œ)
-                if 'oe' in word:
+                # Also add œ/oe variants for French (freq list uses oe, dict uses œ)
+                if lang_code == 'fr' and 'oe' in word:
                     ranks[word.replace('oe', 'œ')] = i
     return ranks
 
-def main():
+def main(lang_code='fr'):
     base_dir = Path(__file__).parent.parent
 
     # Load frequency list for scoring
-    print("Loading frequency list...")
-    freq_ranks = load_frequency_ranks(base_dir)
+    print(f"Loading frequency list for '{lang_code}'...")
+    freq_ranks = load_frequency_ranks(base_dir, lang_code)
     print(f"  Loaded {len(freq_ranks)} frequency ranks")
 
     # Load full dictionary
-    print("Loading dictionary...")
-    with gzip.open(base_dir / 'web/data/fr-dict.json.gz', 'rt', encoding='utf-8') as f:
+    dict_path = base_dir / f'web/data/{lang_code}-dict.json.gz'
+    print(f"Loading dictionary from {dict_path.name}...")
+    with gzip.open(dict_path, 'rt', encoding='utf-8') as f:
         full_dict = json.load(f)
 
-    # Build set of vulgar French words from dictionary tags
+    # Build set of vulgar words from dictionary tags
     print("Identifying vulgar words from tags...")
     vulgar_french = set()
     for fr_word, entries in full_dict['words'].items():
-        for entry in entries:
-            # Check entry-level tags
-            entry_tags = set(entry.get('tags', []))
-            if entry_tags & VULGAR_TAGS:
+        if lang_code == 'es':
+            # In Spanish, everyday words (ir, dar, madre, negro, gato, leche, huevo, ocho)
+            # carry secondary slang senses tagged vulgar. Filter vulgar senses per-sense below,
+            # and only mark a word globally vulgar if all its senses are vulgar or it has no
+            # clean primary entry (e.g., mierda, puta, joder, cagar, culo, coño, cabrón).
+            all_senses = [s for e in entries for s in e.get('senses', [])]
+            has_clean_entry = any(
+                e.get('senses') and not (set(e['senses'][0].get('tags', [])) & VULGAR_TAGS)
+                for e in entries
+            )
+            if all_senses and (
+                all(set(s.get('tags', [])) & VULGAR_TAGS for s in all_senses)
+                or not has_clean_entry
+            ):
                 vulgar_french.add(fr_word)
-                break
-            # Check sense-level tags
-            for sense in entry.get('senses', []):
-                sense_tags = set(sense.get('tags', []))
-                if sense_tags & VULGAR_TAGS:
+        else:
+            for entry in entries:
+                # Check entry-level tags
+                entry_tags = set(entry.get('tags', []))
+                if entry_tags & VULGAR_TAGS:
                     vulgar_french.add(fr_word)
                     break
+                # Check sense-level tags
+                for sense in entry.get('senses', []):
+                    sense_tags = set(sense.get('tags', []))
+                    if sense_tags & VULGAR_TAGS:
+                        vulgar_french.add(fr_word)
+                        break
     print(f"  Found {len(vulgar_french)} vulgar/offensive words")
 
     # Pre-compute dominant POS for each word
@@ -263,7 +305,9 @@ def main():
                     continue
 
                 # Extract English words
-                en_words = extract_english_words(gloss)
+                sense_tags_set = set(sense.get('tags', []))
+                is_vulgar_sense = bool(sense_tags_set & VULGAR_TAGS)
+                en_words = extract_english_words(gloss, split_slash=(lang_code == 'es'))
                 gloss_lower = gloss.lower()
 
                 for i, en_word in enumerate(en_words):
@@ -274,13 +318,27 @@ def main():
                             words_to_index.append((syn, 80))  # Penalty for synonym match
 
                     for index_word, syn_penalty in words_to_index:
+                        # For Spanish, filter vulgar senses per-sense so secondary slang senses
+                        # don't pollute non-vulgar queries while clean primary senses stay intact.
+                        if lang_code == 'es' and is_vulgar_sense and index_word not in VULGAR_ENGLISH:
+                            continue
+
                         # Calculate relevance score
                         score = -syn_penalty  # Start with synonym penalty (0 for direct match)
 
                         # PENALTY for interjections (less useful as translations)
                         # e.g., "stop!" for "stop" should prefer "arrêter"
                         if pos == 'intj':
-                            score -= 150
+                            if not (lang_code == 'es' and index_word in INTERJECTION_QUERIES):
+                                score -= 150
+
+                        # For Spanish, mildly penalize slang/colloquial and narrow single-region
+                        # senses so standard pan-Spanish translations rank #1
+                        if lang_code == 'es':
+                            if sense_tags_set & {'slang', 'colloquial', 'informal'}:
+                                score -= 80
+                            if sense_tags_set & ES_NARROW_REGION_TAGS:
+                                score -= 40
 
                         # PENALTY for proper nouns (POS='name')
                         # These are place names like "Amour" (Amur River) whose glosses
@@ -320,13 +378,21 @@ def main():
                             f'^to {en_word}[,;: (]',  # "to speak, talk" or "to see (visually)"
                             f'^to {en_word}$',         # just "to speak"
                         ]
-                        # Also match after semicolon: "to purchase; buy" -> matches "buy"
+                        # Also match after semicolon (and / or ", to " for Spanish):
+                        # e.g. "to purchase; buy", "grey / gray", "to say, to tell"
                         alt_patterns = [
                             f'; {en_word}[,;: (]',    # "; buy, purchase"
                             f'; {en_word}$',           # "; buy"
                             f'; to {en_word}[,;: (]', # "; to buy, purchase"
                             f'; to {en_word}$',        # "; to buy"
                         ]
+                        if lang_code == 'es':
+                            alt_patterns.extend([
+                                f'/ {en_word}[,;: (/]',
+                                f'/ {en_word}$',
+                                f', to {en_word}[,;: (]',
+                                f', to {en_word}$',
+                            ])
                         # Exclude reflexive patterns, phrasal verbs, and verb+gerund
                         # "to see oneself", "to find out", "to give up", "to find each other", "to stop carrying" etc.
                         phrasal_particles = r'(oneself|yourself|himself|herself|itself|ourselves|themselves|each other|one another|out|up|down|in|off|on|away|back|over|around|about|through)'
@@ -358,14 +424,16 @@ def main():
                         # e.g., "salty dog", "smart set", "bathroom break"
                         # If English word is followed by another word before comma, it's a modifier
                         # Remove parentheticals first: "tool (something)" -> "tool"
-                        first_segment = re.split(r'[,;]', re.sub(r'\s*\([^)]*\)', '', gloss_lower))[0].strip()
+                        first_segment = re.split(r'[,;/]' if lang_code == 'es' else r'[,;]', re.sub(r'\s*\([^)]*\)', '', gloss_lower))[0].strip()
                         segment_words = first_segment.split()
+                        if lang_code == 'es' and len(segment_words) >= 3 and segment_words[0] == 'to':
+                            segment_words = segment_words[1:]
                         if len(segment_words) >= 2:
                             # Check if en_word is first and followed by another content word
                             # Exclude function words that introduce elaboration (not compounds)
                             elaboration_words = ('to', 'of', 'and', 'or', 'in', 'for', 'as', 'that', 'which', 'with')
                             if segment_words[0] == en_word and segment_words[1] not in elaboration_words:
-                                # This is a compound like "salty dog" - penalize heavily
+                                # This is a compound like "salty dog" or "to make happy" - penalize heavily
                                 is_start_match = False
                                 score -= 100
 
@@ -377,7 +445,10 @@ def main():
 
                             # Penalize specialized usage indicated by contextual parentheticals
                             # e.g., "hello (when answering...)", "find (again)" but not "to come (to move...)"
-                            paren_match = re.search(r'\([^)]*\b(when|used|especially|specifically|in|formal|informal|phone|slang|again|back)\b[^)]*\)', gloss_lower)
+                            if lang_code == 'es':
+                                paren_match = re.search(r'\([^)]*\b(when|especially|specifically|formal|informal|phone|slang|again|back)\b[^)]*\)', gloss_lower)
+                            else:
+                                paren_match = re.search(r'\([^)]*\b(when|used|especially|specifically|in|formal|informal|phone|slang|again|back)\b[^)]*\)', gloss_lower)
 
                             # Calculate base match bonus (reduced for alt matches and later senses)
                             if is_start_match:
@@ -474,7 +545,7 @@ def main():
             print(f"  {word}: {final_index[word][:5]}")
 
     # Write compressed output (deterministic gzip header)
-    output_path = base_dir / 'web/data/en-fr.json.gz'
+    output_path = base_dir / f'web/data/en-{lang_code}.json.gz'
     print(f"\nWriting to {output_path}...")
     raw = json.dumps(final_index, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     with open(output_path, 'wb') as raw_f:
@@ -485,4 +556,8 @@ def main():
     print(f"Done! Output size: {size_kb:.1f} KB")
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description='Build English -> target language reverse index')
+    parser.add_argument('lang_pos', nargs='?', default=None, help='Language code (default: fr)')
+    parser.add_argument('--lang', '-l', dest='lang_opt', default=None, help='Language code (default: fr)')
+    cli_args = parser.parse_args()
+    main(cli_args.lang_opt or cli_args.lang_pos or 'fr')
