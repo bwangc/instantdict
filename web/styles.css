@@ -729,6 +729,49 @@ svg { flex-shrink: 0; }
     color: var(--muted);
 }
 
+.conj-corner-btn {
+    font-style: italic;
+    font-weight: 400;
+    color: var(--muted);
+}
+
+.conj-corner-btn:hover { background: var(--hover); color: var(--accent); }
+.conj-corner-btn.is-selected {
+    background: var(--selected);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.conj-corner-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 4px;
+    padding: 5px 6px;
+    font-style: italic;
+    font-weight: 400;
+    color: var(--muted);
+}
+
+.conj-corner-part {
+    padding: 4px;
+    border-radius: 4px;
+    font: italic 400 .8125rem/1.2 var(--sans);
+    color: var(--muted);
+    text-align: left;
+}
+
+.conj-corner-part.form--irregular { color: var(--irregular); }
+.conj-corner-part:hover { background: var(--hover); color: var(--accent); }
+.conj-corner-part.form--irregular:hover { color: var(--irregular); }
+.conj-corner-part.is-selected {
+    background: var(--selected);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 2px var(--accent);
+}
+.conj-corner-part.form--irregular.is-selected { color: var(--irregular); }
+.conj-corner-dot { color: var(--muted); user-select: none; }
+
 .conj-table tr:has(td) > :first-child:not([colspan]),
 .conj-mobile-table tr > :first-child {
     padding-inline: 10px;

@@ -7,11 +7,11 @@
 const LANG_CONFIG = {
     fr: {
         code: 'fr',
-        name: 'French',
-        short: 'FR',
+        name: 'french',
+        short: 'fr',
         ttsLang: 'fr-FR',
         defaultRegion: 'FR',
-        regionNames: { FR: 'France', QC: 'Québec', CH: 'Suisse', BE: 'Belgique' },
+        regionNames: { FR: 'france', QC: 'québec', CH: 'suisse', BE: 'belgique' },
         regionTts: { FR: 'fr-FR', QC: 'fr-CA', CH: 'fr-CH', BE: 'fr-BE' },
         accents: ['é', 'è', 'ê', 'ë', 'à', 'â', 'ç', 'î', 'ï', 'ô', 'ù', 'û', 'œ'],
         starters: [
@@ -29,24 +29,24 @@ const LANG_CONFIG = {
             'suivre', 'vivre', 'courir', 'mourir', 'recevoir', 'envoyer', 'commencer', 'manger',
         ],
         drillTenses: [
-            { key: 'all', label: 'All core tenses' },
-            { key: 'pres', label: 'Présent' },
-            { key: 'imp', label: 'Imparfait' },
-            { key: 'fut', label: 'Futur' },
-            { key: 'cond', label: 'Conditionnel' },
-            { key: 'subj', label: 'Subjonctif' },
-            { key: 'pcomp', label: 'Passé composé' },
+            { key: 'all', label: 'all core tenses' },
+            { key: 'pres', label: 'présent' },
+            { key: 'imp', label: 'imparfait' },
+            { key: 'fut', label: 'futur' },
+            { key: 'cond', label: 'conditionnel' },
+            { key: 'subj', label: 'subjonctif' },
+            { key: 'pcomp', label: 'passé composé' },
         ],
         tenseMeta: {
-            pres: { label: 'Présent', full: 'Présent (indicatif)', usage: 'Current actions, habits, or general truths.', cue: 'I speak / I am speaking' },
-            imp: { label: 'Imparfait', full: 'Imparfait (indicatif)', usage: 'Ongoing past states, descriptions, or repeated habits.', cue: 'I was speaking / I used to speak' },
-            fut: { label: 'Futur', full: 'Futur simple', usage: 'Future actions and predictions.', cue: 'I will speak' },
-            cond: { label: 'Conditionnel', full: 'Conditionnel présent', usage: 'Hypotheticals, polite requests, and future-in-the-past.', cue: 'I would speak' },
-            subj: { label: 'Subjonctif', full: 'Subjonctif présent', usage: 'Doubt, desire, emotion, or necessity after « que ».', cue: 'that I speak' },
-            pcomp: { label: 'Passé composé', full: 'Passé composé', usage: 'Completed past events (avoir or être + past participle).', cue: 'I spoke / I have spoken' },
-            psim: { label: 'Passé simple', full: 'Passé simple', usage: 'Literary & historical completed past.', cue: 'I spoke (literary)' },
-            simp: { label: 'Subj. imparfait', full: 'Subjonctif imparfait', usage: 'Formal or literary subjunctive in past contexts.', cue: 'that I spoke (literary)' },
-            imper: { label: 'Impératif', full: 'Impératif', usage: 'Direct commands, advice, and invitations (tu, nous, vous).', cue: 'Speak! / Let’s speak!' },
+            pres: { label: 'présent', full: 'présent (indicatif)', usage: 'current actions, habits, or general truths.', cue: 'i speak / i am speaking' },
+            imp: { label: 'imparfait', full: 'imparfait (indicatif)', usage: 'ongoing past states, descriptions, or repeated habits.', cue: 'i was speaking / i used to speak' },
+            fut: { label: 'futur', full: 'futur simple', usage: 'future actions and predictions.', cue: 'i will speak' },
+            cond: { label: 'conditionnel', full: 'conditionnel présent', usage: 'hypotheticals, polite requests, and future-in-the-past.', cue: 'i would speak' },
+            subj: { label: 'subjonctif', full: 'subjonctif présent', usage: 'doubt, desire, emotion, or necessity after « que ».', cue: 'that i speak' },
+            pcomp: { label: 'passé composé', full: 'passé composé', usage: 'completed past events (avoir or être + past participle).', cue: 'i spoke / i have spoken' },
+            psim: { label: 'passé simple', full: 'passé simple', usage: 'literary & historical completed past.', cue: 'i spoke (literary)' },
+            simp: { label: 'subj. imparfait', full: 'subjonctif imparfait', usage: 'formal or literary subjunctive in past contexts.', cue: 'that i spoke (literary)' },
+            imper: { label: 'impératif', full: 'impératif', usage: 'direct commands, advice, and invitations (tu, nous, vous).', cue: 'speak! / let’s speak!' },
         },
         grammarGloss: {
             'je': { lemma: 'je', pos: 'pron', gloss: 'I' },
@@ -111,11 +111,11 @@ const LANG_CONFIG = {
     },
     es: {
         code: 'es',
-        name: 'Spanish',
-        short: 'ES',
+        name: 'spanish',
+        short: 'es',
         ttsLang: 'es-ES',
         defaultRegion: 'ES',
-        regionNames: { ES: 'España', MX: 'México', AR: 'Argentina', CO: 'Colombia', CL: 'Chile', PE: 'Perú', VE: 'Venezuela', LATAM: 'Latinoamérica' },
+        regionNames: { ES: 'españa', MX: 'méxico', AR: 'argentina', CO: 'colombia', CL: 'chile', PE: 'perú', VE: 'venezuela', LATAM: 'latinoamérica' },
         regionTts: { ES: 'es-ES', MX: 'es-MX', AR: 'es-AR', CO: 'es-CO', CL: 'es-CL', PE: 'es-PE', VE: 'es-VE', LATAM: 'es-419' },
         accents: ['á', 'é', 'í', 'ó', 'ú', 'ü', 'ñ'],
         starters: [
@@ -133,25 +133,25 @@ const LANG_CONFIG = {
             'conocer', 'construir', 'vencer', 'despertarse', 'sentarse', 'irse',
         ],
         drillTenses: [
-            { key: 'all', label: 'All core tenses' },
-            { key: 'pres', label: 'Presente' },
-            { key: 'pret', label: 'Pretérito' },
-            { key: 'imp', label: 'Imperfecto' },
-            { key: 'fut', label: 'Futuro' },
-            { key: 'cond', label: 'Condicional' },
-            { key: 'subj', label: 'Subjuntivo' },
-            { key: 'perf', label: 'Perfecto' },
+            { key: 'all', label: 'all core tenses' },
+            { key: 'pres', label: 'presente' },
+            { key: 'pret', label: 'pretérito' },
+            { key: 'imp', label: 'imperfecto' },
+            { key: 'fut', label: 'futuro' },
+            { key: 'cond', label: 'condicional' },
+            { key: 'subj', label: 'subjuntivo' },
+            { key: 'perf', label: 'perfecto' },
         ],
         tenseMeta: {
-            pres: { label: 'Presente', full: 'Presente (indicativo)', usage: 'Current actions, habits, or general truths.', cue: 'I speak / I am speaking' },
-            pret: { label: 'Pretérito', full: 'Pretérito indefinido', usage: 'Completed past actions at a specific time.', cue: 'I spoke' },
-            imp: { label: 'Imperfecto', full: 'Pretérito imperfecto', usage: 'Ongoing past descriptions, background, or habits.', cue: 'I was speaking / I used to speak' },
-            fut: { label: 'Futuro', full: 'Futuro simple', usage: 'Future events, plans, or conjecture.', cue: 'I will speak' },
-            cond: { label: 'Condicional', full: 'Condicional simple', usage: 'Hypotheticals, polite requests, and future-in-the-past.', cue: 'I would speak' },
-            perf: { label: 'Perfecto', full: 'Pretérito perfecto compuesto', usage: 'Recent or life-experience past (haber + participio).', cue: 'I have spoken' },
-            subj: { label: 'Subjuntivo', full: 'Presente de subjuntivo', usage: 'Wishes, doubt, emotion, or necessity (que…).', cue: 'that I speak' },
-            simp: { label: 'Subj. imp.', full: 'Imperfecto de subjuntivo (-ra)', usage: 'Past subjunctive and « si » hypothetical clauses.', cue: 'if I spoke / were to speak' },
-            imper: { label: 'Imperativo', full: 'Imperativo afirmativo', usage: 'Direct commands and requests.', cue: 'Speak! / Let’s speak!' },
+            pres: { label: 'presente', full: 'presente (indicativo)', usage: 'current actions, habits, or general truths.', cue: 'i speak / i am speaking' },
+            pret: { label: 'pretérito', full: 'pretérito indefinido', usage: 'completed past actions at a specific time.', cue: 'i spoke' },
+            imp: { label: 'imperfecto', full: 'pretérito imperfecto', usage: 'ongoing past descriptions, background, or habits.', cue: 'i was speaking / i used to speak' },
+            fut: { label: 'futuro', full: 'futuro simple', usage: 'future events, plans, or conjecture.', cue: 'i will speak' },
+            cond: { label: 'condicional', full: 'condicional simple', usage: 'hypotheticals, polite requests, and future-in-the-past.', cue: 'i would speak' },
+            perf: { label: 'perfecto', full: 'pretérito perfecto compuesto', usage: 'recent or life-experience past (haber + participio).', cue: 'i have spoken' },
+            subj: { label: 'subjuntivo', full: 'presente de subjuntivo', usage: 'wishes, doubt, emotion, or necessity (que…).', cue: 'that i speak' },
+            simp: { label: 'subj. imp.', full: 'imperfecto de subjuntivo (-ra)', usage: 'past subjunctive and « si » hypothetical clauses.', cue: 'if i spoke / were to speak' },
+            imper: { label: 'imperativo', full: 'imperativo afirmativo', usage: 'direct commands and requests.', cue: 'speak! / let’s speak!' },
         },
         grammarGloss: {
             'yo': { lemma: 'yo', pos: 'pron', gloss: 'I' },
@@ -393,7 +393,7 @@ function setStatus(msg = '', kind = '', { retryAction = null } = {}) {
         return;
     }
     if (retryAction) {
-        statusEl.innerHTML = `${escapeHtml(msg)} <button type="button" data-action="${escapeHtml(retryAction)}">Retry</button>`;
+        statusEl.innerHTML = `${escapeHtml(msg)} <button type="button" data-action="${escapeHtml(retryAction)}">retry</button>`;
     } else {
         statusEl.textContent = msg;
     }
@@ -444,10 +444,10 @@ function getEntryRank(entry, slot, key) {
 
 function formatFreqLabel(rank) {
     if (typeof rank !== 'number' || !Number.isFinite(rank)) return '';
-    if (rank <= 500) return 'Top 500';
-    if (rank <= 2000) return 'Top 2k';
-    if (rank <= 5000) return 'Top 5k';
-    if (rank <= 10000) return 'Top 10k';
+    if (rank <= 500) return 'top 500';
+    if (rank <= 2000) return 'top 2k';
+    if (rank <= 5000) return 'top 5k';
+    if (rank <= 10000) return 'top 10k';
     return '';
 }
 
@@ -591,7 +591,7 @@ function recordRecentSearch(query, mode = 'auto', lang = activeLang) {
 function renderHomeHelpers() {
     const cfg = getCfg(activeLang);
     starterRow.innerHTML =
-        `<span>Try:</span>` +
+        `<span>try:</span>` +
         cfg.starters
             .map((s) => `<button type="button" data-action="starter" data-query="${escapeHtml(s.query)}" lang="${cfg.code}">${escapeHtml(s.label)}</button>`)
             .join('<span aria-hidden="true">·</span>');
@@ -602,11 +602,11 @@ function renderHomeHelpers() {
         return;
     }
     recentBar.innerHTML =
-        `<span>Recent:</span>` +
+        `<span>recent:</span>` +
         recent
             .map((r) => `<button type="button" data-action="recent" data-query="${escapeHtml(r.q)}">${escapeHtml(r.q)}</button>`)
             .join('<span aria-hidden="true">·</span>') +
-        `<button type="button" data-action="clear-recent" aria-label="Clear recent searches">Clear</button>`;
+        `<button type="button" data-action="clear-recent" aria-label="clear recent searches">clear</button>`;
 }
 
 // --- URL & History Routing ---
@@ -723,7 +723,7 @@ async function ensureLangLoaded(code) {
 
     slot.stage = 'loading1';
     if (activeLang === code) {
-        setStatus(`Loading ${getCfg(code).name} dictionary…`);
+        setStatus(`loading ${getCfg(code).name} dictionary…`);
     }
 
     slot.stage1Promise = (async () => {
@@ -754,7 +754,7 @@ async function ensureLangLoaded(code) {
         slot.stage = 'error';
         slot.stage1Promise = null;
         if (activeLang === code) {
-            setStatus(`Could not load ${getCfg(code).name} dictionary.`, 'error', { retryAction: 'retry-stage1' });
+            setStatus(`could not load ${getCfg(code).name} dictionary.`, 'error', { retryAction: 'retry-stage1' });
         }
         throw err;
     });
@@ -807,9 +807,9 @@ function ensureLangFull(code, { isRetry = false } = {}) {
         if (activeLang === code) {
             const name = getCfg(code).name;
             if (navigator.onLine === false) {
-                setStatus(`Core 10k ${name} dictionary ready (offline).`);
+                setStatus(`core 10k ${name} dictionary ready (offline).`);
             } else {
-                setStatus(`Core 10k ${name} dictionary ready — couldn’t load full dictionary.`, 'error', { retryAction: 'retry-stage2' });
+                setStatus(`core 10k ${name} dictionary ready — couldn’t load full dictionary.`, 'error', { retryAction: 'retry-stage2' });
             }
         }
         return null;
@@ -830,17 +830,17 @@ function syncSwitcherUi() {
 
 function syncModeUi({ persist = false } = {}) {
     const cfg = getCfg(activeLang);
-    let label = 'Auto';
-    let placeholder = `Search ${cfg.name} or English, or paste a sentence…`;
+    let label = 'auto';
+    let placeholder = `search ${cfg.name} or english, or paste a sentence…`;
     if (langMode === 'target') {
-        label = `${cfg.short}→EN`;
-        placeholder = `Search ${cfg.name} words or paste a sentence…`;
+        label = `${cfg.short}→en`;
+        placeholder = `search ${cfg.name} words or paste a sentence…`;
     } else if (langMode === 'en') {
-        label = `EN→${cfg.short}`;
-        placeholder = `Search English to ${cfg.name}…`;
+        label = `en→${cfg.short}`;
+        placeholder = `search english to ${cfg.name}…`;
     }
     langToggle.innerHTML = `${escapeHtml(label)} <span aria-hidden="true">▾</span>`;
-    langToggle.setAttribute('aria-label', `Search direction: ${label}. Press Alt+M to change`);
+    langToggle.setAttribute('aria-label', `search direction: ${label}. press alt+m to change`);
     searchInput.placeholder = placeholder;
     if (persist) {
         try { localStorage.setItem(STORAGE.mode, langMode); } catch (_) {}
@@ -1125,13 +1125,13 @@ function classifyAutoQuery(slot, query) {
     if (enWins) {
         const targetPreview = targetWords[0]?.entry?.word || targetForms.exactLemmas[0];
         const alt = bestTargetRank <= 5000 && targetPreview
-            ? { targetMode: 'target', label: `Also in ${getCfg(slot.code).name}: ${targetPreview}`, actionLabel: `View ${getCfg(slot.code).short}→EN` }
+            ? { targetMode: 'target', label: `also in ${getCfg(slot.code).name}: ${targetPreview}`, actionLabel: `view ${getCfg(slot.code).short}→en` }
             : null;
         return { mode: 'en', altBanner: alt };
     }
 
     const alt = !enRes.stemmedFrom && bestEnRank <= 5000
-        ? { targetMode: 'en', label: `Also English: “${low}” → ${topEnTarget}`, actionLabel: `View EN→${getCfg(slot.code).short}` }
+        ? { targetMode: 'en', label: `also english: “${low}” → ${topEnTarget}`, actionLabel: `view en→${getCfg(slot.code).short}` }
         : null;
     return { mode: 'target', altBanner: alt };
 }
@@ -1154,7 +1154,7 @@ function stopAllAudio() {
 
 function speakTts(text, langCode, region, btn = null) {
     if (!('speechSynthesis' in window) || !text) {
-        setStatus('Audio unavailable offline.');
+        setStatus('audio unavailable offline.');
         return false;
     }
     stopAllAudio();
@@ -1203,7 +1203,7 @@ function playAudioUrl(url, { fallbackText = '', lang = activeLang, region = null
         if (fallbackText) {
             speakTts(fallbackText, lang, region, btn);
         } else {
-            setStatus('Audio recording unavailable offline.');
+            setStatus('audio recording unavailable offline.');
         }
     });
     audio.play().catch(() => {
@@ -1247,7 +1247,7 @@ function openAudioPopover(anchorBtn, entryId) {
     audioPopover.innerHTML = opts
         .map((o) => {
             const active = current && current.code === o.code;
-            return `<button type="button" class="audio-opt${active ? ' is-active' : ''}" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}" data-entry-id="${escapeHtml(entryId)}" data-region="${escapeHtml(o.code)}" data-url="${escapeHtml(o.url)}"><span>${escapeHtml(o.name)}</span><span class="audio-opt-code">${escapeHtml(o.code)}</span></button>`;
+            return `<button type="button" class="audio-opt${active ? ' is-active' : ''}" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}" data-entry-id="${escapeHtml(entryId)}" data-region="${escapeHtml(o.code)}" data-url="${escapeHtml(o.url)}"><span>${escapeHtml(o.name)}</span><span class="audio-opt-code">${escapeHtml(o.code.toLowerCase())}</span></button>`;
         })
         .join('');
     audioPopover.hidden = false;
@@ -1308,7 +1308,8 @@ function extractFrConjugationData(entry, slot) {
     ];
     const get = (tenseTags, personIdx, excl = []) => findFormByTags(forms, [...tenseTags, ...pTags[personIdx]], excl);
 
-    const presPart = findFormByTags(forms, ['participle', 'present'])?.form || '';
+    const presPartObj = findFormByTags(forms, ['participle', 'present']);
+    const presPart = presPartObj?.form || '';
     const pastPartObj = findFormByTags(forms, ['participle', 'past'], ['f', 'plural']);
     const pp = pastPartObj?.form || '';
 
@@ -1338,10 +1339,10 @@ function extractFrConjugationData(entry, slot) {
                     ? ['me suis', "t'es", "s'est", 'nous sommes', 'vous êtes', 'se sont'][i]
                     : ['suis', 'es', 'est', 'sommes', 'êtes', 'sont'][i];
             const plainAux = `${aux} ${pp}`;
-            return { form: `${aux} ${pp}${agr}`, plain: plainAux, ipa: pastPartObj?.ipa || '', audioUrl: null, auxNote: isPronom ? 'Pronominal verb: auxiliary être (agreement depends on direct object)' : 'Movement/state verb: auxiliary être + agreement' };
+            return { form: `${aux} ${pp}${agr}`, plain: plainAux, ipa: pastPartObj?.ipa || '', audioUrl: null, auxNote: isPronom ? 'pronominal verb: auxiliary être (agreement depends on direct object)' : 'movement/state verb: auxiliary être + agreement' };
         }
         const aux = ['ai', 'as', 'a', 'avons', 'avez', 'ont'][i];
-        return { form: `${aux} ${pp}`, plain: `${aux} ${pp}`, ipa: pastPartObj?.ipa || '', audioUrl: null, auxNote: 'Auxiliary avoir + past participle' };
+        return { form: `${aux} ${pp}`, plain: `${aux} ${pp}`, ipa: pastPartObj?.ipa || '', audioUrl: null, auxNote: 'auxiliary avoir + past participle' };
     });
 
     const imper = [0, 1, 2, 3, 4, 5].map((i) => {
@@ -1363,11 +1364,60 @@ function extractFrConjugationData(entry, slot) {
         imper,
     };
 
-    const corner2 = [presPart, pp].filter(Boolean).join(' · ') || '—';
+    const baseInf = word.replace(/^(?:s'en |se |s')/i, '');
+    const grp = baseInf.endsWith('er') ? '-er' : baseInf.endsWith('ir') ? '-ir' : baseInf.endsWith('re') ? '-re' : '';
+    const hasIrr = Boolean(entry.irr && Object.keys(entry.irr).length);
+    const infDesc = [
+        isPronom ? 'pronominal' : (hasIrr ? 'irregular / pattern' : 'regular'),
+        grp ? `${grp} verb` : 'verb',
+        usesEtre ? '(auxiliary être)' : '(auxiliary avoir)',
+    ].join(' ');
+    const ppIrr = getIrrMeta(entry, 'pcomp', 0);
+    const metaForms = {
+        inf: {
+            key: 'meta:inf',
+            form: word,
+            speakText: word,
+            pronoun: '',
+            personLabel: 'base form',
+            tenseLabel: 'infinitive',
+            ipa: entry.ipa || '',
+            audioUrl: getPreferredAudio(entry, 'fr')?.url || null,
+            tier: 0,
+            reason: infDesc,
+            extra: 'used after modal verbs, prepositions, and as the dictionary headword',
+        },
+        presp: presPart ? {
+            key: 'meta:presp',
+            form: presPart,
+            speakText: presPart,
+            pronoun: '',
+            personLabel: 'participe présent',
+            tenseLabel: 'present participle',
+            ipa: presPartObj?.ipa || '',
+            audioUrl: slot.formAudio[`${word}|verb|${presPart}`] || null,
+            tier: 0,
+            reason: 'used with « en » for simultaneous actions (« en ' + presPart + ' ») or as an adjective',
+            extra: '',
+        } : null,
+        pastp: pp ? {
+            key: 'meta:pastp',
+            form: pp,
+            speakText: pp,
+            pronoun: '',
+            personLabel: 'participe passé',
+            tenseLabel: 'past participle',
+            ipa: pastPartObj?.ipa || '',
+            audioUrl: slot.formAudio[`${word}|verb|${pp}`] || null,
+            tier: ppIrr.tier,
+            reason: ppIrr.reason || (usesEtre ? 'regular past participle (takes auxiliary être)' : 'regular past participle'),
+            extra: 'used to form compound tenses (passé composé) and as an adjective',
+        } : null,
+    };
+
     return {
         data,
-        corner1: word,
-        corner2,
+        metaForms,
         sections: [
             ['pres', 'imp', 'fut', 'cond', 'subj'],
             ['pcomp', 'psim', 'simp', 'imper'],
@@ -1396,7 +1446,8 @@ function extractEsConjugationData(entry, slot) {
         return findFormByTags(forms, [...tenseTags, ...pTags[personIdx]], extraExcl);
     };
 
-    const gerund = findFormByTags(forms, ['gerund'])?.form || '';
+    const gerundObj = findFormByTags(forms, ['gerund']);
+    const gerund = gerundObj?.form || '';
     const pastPartObj = findFormByTags(forms, ['participle', 'past'], ['f', 'plural']);
     const pp = pastPartObj?.form || '';
 
@@ -1421,12 +1472,12 @@ function extractEsConjugationData(entry, slot) {
         if (!pp) return null;
         if (isImpersonal && i !== 2) return null;
         const form = isReflexive ? `${reflPron[i]} ${haberAux[i]} ${pp}` : `${haberAux[i]} ${pp}`;
-        return { form, plain: form, ipa: pastPartObj?.ipa || '', audioUrl: null, auxNote: 'Auxiliary haber + participio' };
+        return { form, plain: form, ipa: pastPartObj?.ipa || '', audioUrl: null, auxNote: 'auxiliary haber + participio' };
     });
 
     const simp = buildTense(['subjunctive', 'imperfect'], ['imperfect-se'], (i) => {
         const seForm = get(['subjunctive', 'imperfect-se'], i);
-        return seForm ? `Alternate -se form: ${seForm.form}` : '';
+        return seForm ? `alternate -se form: ${seForm.form}` : '';
     });
 
     const imper = [0, 1, 2, 3, 4, 5].map((i) => {
@@ -1439,7 +1490,7 @@ function extractEsConjugationData(entry, slot) {
         else if (i === 5) f = findFormByTags(forms, ['imperative', 'affirmative', 'formal', 'plural']) || get(['imperative', 'affirmative'], 5) || get(['imperative'], 5, ['negative']);
         if (!f) return null;
         const neg = get(['imperative', 'negative'], i) || (i === 2 ? findFormByTags(forms, ['imperative', 'negative', 'formal', 'singular']) : i === 5 ? findFormByTags(forms, ['imperative', 'negative', 'formal', 'plural']) : null);
-        const extra = neg ? `Negative: no ${neg.form}` : '';
+        const extra = neg ? `negative: no ${neg.form}` : '';
         return { form: f.form, ipa: f.ipa || '', audioUrl: slot.formAudio[`${word}|verb|${f.form}`] || null, extra };
     });
 
@@ -1455,11 +1506,59 @@ function extractEsConjugationData(entry, slot) {
         imper,
     };
 
-    const corner2 = [gerund, pp].filter(Boolean).join(' · ') || '—';
+    const baseInf = isReflexive ? word.slice(0, -2) : word;
+    const grp = baseInf.endsWith('ar') ? '-ar' : baseInf.endsWith('er') ? '-er' : (baseInf.endsWith('ir') || baseInf.endsWith('ír')) ? '-ir' : '';
+    const hasIrr = Boolean(entry.irr && Object.keys(entry.irr).length);
+    const infDesc = [
+        isReflexive ? 'reflexive' : (hasIrr ? 'irregular / pattern' : 'regular'),
+        grp ? `${grp} verb` : 'verb',
+    ].join(' ');
+    const ppIrr = getIrrMeta(entry, 'perf', 0);
+    const metaForms = {
+        inf: {
+            key: 'meta:inf',
+            form: word,
+            speakText: word,
+            pronoun: '',
+            personLabel: 'base form',
+            tenseLabel: 'infinitive',
+            ipa: entry.ipa || '',
+            audioUrl: getPreferredAudio(entry, 'es')?.url || null,
+            tier: 0,
+            reason: infDesc,
+            extra: 'used after modal verbs, prepositions, and as the dictionary headword',
+        },
+        presp: gerund ? {
+            key: 'meta:presp',
+            form: gerund,
+            speakText: gerund,
+            pronoun: '',
+            personLabel: 'gerundio',
+            tenseLabel: 'gerund',
+            ipa: gerundObj?.ipa || '',
+            audioUrl: slot.formAudio[`${word}|verb|${gerund}`] || null,
+            tier: 0,
+            reason: 'used with estar for progressive actions (« estoy ' + gerund + ' »)',
+            extra: '',
+        } : null,
+        pastp: pp ? {
+            key: 'meta:pastp',
+            form: pp,
+            speakText: pp,
+            pronoun: '',
+            personLabel: 'participio',
+            tenseLabel: 'past participle',
+            ipa: pastPartObj?.ipa || '',
+            audioUrl: slot.formAudio[`${word}|verb|${pp}`] || null,
+            tier: ppIrr.tier,
+            reason: ppIrr.reason || 'regular past participle',
+            extra: 'used with haber for perfect tenses and as an adjective',
+        } : null,
+    };
+
     return {
         data,
-        corner1: word,
-        corner2,
+        metaForms,
         sections: [
             ['pres', 'pret', 'imp', 'fut', 'cond'],
             ['perf', 'subj', 'simp', 'imper'],
@@ -1472,10 +1571,10 @@ function extractEsConjugationData(entry, slot) {
 function formatLearnerRule(reason) {
     if (!reason) return '';
     return reason
-        .replace(/\bSuppletive\b/g, 'Irregular')
-        .replace(/\bsuppletive\b/g, 'irregular')
-        .replace(/\bEpenthetic -y- stem\b/gi, 'Adds -y- to stem')
-        .replace(/\bSyncopated\b/g, 'Shortened');
+        .replace(/\bSuppletive\b/gi, 'irregular')
+        .replace(/\bEpenthetic -y- stem\b/gi, 'adds -y- to stem')
+        .replace(/\bSyncopated\b/gi, 'shortened')
+        .toLowerCase();
 }
 
 function getIrrMeta(entry, tenseKey, personIdx) {
@@ -1534,7 +1633,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
             const pronoun = lang === 'fr' ? formatFrPronoun(i, c.form) : cfg.persons[i];
             const tenseInfo = cfg.tenseMeta[tk];
             const isCompound = tk === 'pcomp' || tk === 'perf';
-            const reason = irr.reason || c.auxNote || (isCompound ? 'Regular compound tense' : 'Regular conjugation');
+            const reason = irr.reason || c.auxNote || (isCompound ? 'regular compound tense' : 'regular conjugation');
             const model = {
                 key,
                 tenseKey: tk,
@@ -1558,9 +1657,20 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         }
     }
 
+    // Register infinitive & participles so hovering/clicking corner cells populates the Inspector Strip!
+    for (const mk of ['inf', 'presp', 'pastp']) {
+        const mf = conj.metaForms?.[mk];
+        if (!mf) continue;
+        cellsByKey.set(mf.key, mf);
+        if (qLow && mk !== 'inf') {
+            if (cellMatchesQuery({ form: mf.form }, qLow, lang, true)) matchedExact.add(mf.key);
+            else if (cellMatchesQuery({ form: mf.form }, qLow, lang, false)) matchedLoose.add(mf.key);
+        }
+    }
+
     const activeMatches = matchedExact.size > 0 ? matchedExact : matchedLoose;
     const defaultKey = Array.from(activeMatches)[0] || cellsByKey.keys().next().value || null;
-    const defaultTense = defaultKey ? defaultKey.split(':')[0] : conj.allTenses[0];
+    const defaultTense = defaultKey && !defaultKey.startsWith('meta:') ? defaultKey.split(':')[0] : conj.allTenses[0];
 
     const renderCellButton = (tk, i, isColspan) => {
         const key = `${tk}:${i}`;
@@ -1574,8 +1684,32 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         return `<td${colAttr}><button type="button" class="conj-cell${tierCls}${selCls}" data-conj-key="${key}" data-tense="${tk}" data-row="${i}" tabindex="${tab}" lang="${lang}">${escapeHtml(m.form)}${audioIcon}</button></td>`;
     };
 
-    const renderHeaderRow = (cornerText, tenseKeys) => {
-        let html = `<tr><th scope="col"><span class="conj-corner" lang="${lang}">${escapeHtml(cornerText)}</span></th>`;
+    const renderCorner1 = () => {
+        const m = conj.metaForms?.inf;
+        if (!m) return `<span class="conj-corner" lang="${lang}">${escapeHtml(entry.word)}</span>`;
+        const selCls = m.key === defaultKey ? ' is-selected' : '';
+        return `<button type="button" class="conj-th-btn conj-corner-btn${selCls}" data-conj-key="meta:inf" lang="${lang}">${escapeHtml(m.form)}</button>`;
+    };
+
+    const renderCorner2 = () => {
+        const p1 = conj.metaForms?.presp;
+        const p2 = conj.metaForms?.pastp;
+        if (!p1 && !p2) return `<span class="conj-corner">—</span>`;
+        const parts = [];
+        if (p1) {
+            const selCls = p1.key === defaultKey ? ' is-selected' : '';
+            parts.push(`<button type="button" class="conj-corner-part${selCls}" data-conj-key="meta:presp" lang="${lang}">${escapeHtml(p1.form)}</button>`);
+        }
+        if (p2) {
+            const tierCls = p2.tier === 2 ? ' form--irregular' : p2.tier === 1 ? ' form--pattern' : '';
+            const selCls = p2.key === defaultKey ? ' is-selected' : '';
+            parts.push(`<button type="button" class="conj-corner-part${tierCls}${selCls}" data-conj-key="meta:pastp" lang="${lang}">${escapeHtml(p2.form)}</button>`);
+        }
+        return `<span class="conj-corner-group">${parts.join('<span class="conj-corner-dot" aria-hidden="true">·</span>')}</span>`;
+    };
+
+    const renderHeaderRow = (cornerHtml, tenseKeys) => {
+        let html = `<tr><th scope="col">${cornerHtml}</th>`;
         for (const tk of tenseKeys) {
             const colAttr = tk === conj.wideTense ? ' colspan="2"' : '';
             html += `<th scope="col"${colAttr}><button type="button" class="conj-th-btn" data-tense-tip="${tk}">${escapeHtml(cfg.tenseMeta[tk].label)}</button></th>`;
@@ -1584,7 +1718,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
     };
 
     // Desktop unified single 6-column table
-    let tbody1 = renderHeaderRow(conj.corner1, conj.sections[0]);
+    let tbody1 = renderHeaderRow(renderCorner1(), conj.sections[0]);
     for (let i = 0; i < 6; i++) {
         tbody1 += `<tr><th scope="row">${escapeHtml(cfg.persons[i])}</th>`;
         for (const tk of conj.sections[0]) tbody1 += renderCellButton(tk, i, false);
@@ -1592,33 +1726,37 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
     }
 
     let tbody2 = `<tr class="conj-section-gap" aria-hidden="true"><td colspan="6"></td></tr>`;
-    tbody2 += renderHeaderRow(conj.corner2, conj.sections[1]);
+    tbody2 += renderHeaderRow(renderCorner2(), conj.sections[1]);
     for (let i = 0; i < 6; i++) {
         tbody2 += `<tr><th scope="row">${escapeHtml(cfg.persons[i])}</th>`;
         for (const tk of conj.sections[1]) tbody2 += renderCellButton(tk, i, tk === conj.wideTense);
         tbody2 += '</tr>';
     }
 
-    // Mobile single-tense selector + 6-row table
-    const tenseOptions = conj.allTenses
-        .map((tk) => `<option value="${tk}"${tk === defaultTense ? ' selected' : ''}>${escapeHtml(cfg.tenseMeta[tk].label)}</option>`)
+    // Mobile single-tense selector (includes infinitive & participles!)
+    const mobileTenseList = [...conj.allTenses, 'meta'];
+    const tenseOptions = mobileTenseList
+        .map((tk) => {
+            const label = tk === 'meta' ? 'infinitive & participles' : cfg.tenseMeta[tk].label;
+            return `<option value="${tk}"${tk === defaultTense ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+        })
         .join('');
 
     const region = document.createElement('div');
     region.className = 'conj-region';
     region.innerHTML = `
-        <table class="conj-table" aria-label="Conjugation of ${escapeHtml(entry.word)}">
+        <table class="conj-table" aria-label="conjugation of ${escapeHtml(entry.word)}">
             <colgroup><col><col><col><col><col><col></colgroup>
             <tbody>${tbody1}</tbody>
             <tbody>${tbody2}</tbody>
         </table>
         <div class="conj-mobile" data-active-tense="${defaultTense}">
             <div class="conj-mobile-nav">
-                <button type="button" data-mobile-tense-step="-1" aria-label="Previous tense">‹</button>
-                <select class="conj-tense-select" aria-label="Select tense">${tenseOptions}</select>
-                <button type="button" data-mobile-tense-step="1" aria-label="Next tense">›</button>
+                <button type="button" data-mobile-tense-step="-1" aria-label="previous tense">‹</button>
+                <select class="conj-tense-select" aria-label="select tense">${tenseOptions}</select>
+                <button type="button" data-mobile-tense-step="1" aria-label="next tense">›</button>
             </div>
-            <table class="conj-mobile-table" aria-label="Conjugation of ${escapeHtml(entry.word)}"><tbody></tbody></table>
+            <table class="conj-mobile-table" aria-label="conjugation of ${escapeHtml(entry.word)}"><tbody></tbody></table>
         </div>
         <div class="conj-inspector">
             <div class="insp-content"></div>
@@ -1641,8 +1779,8 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         const tierClass = m.tier === 2 ? ' form--irregular' : m.tier === 1 ? ' form--pattern' : '';
         const isTts = !m.audioUrl;
         const playCls = isTts ? 'insp-play insp-play--tts' : 'insp-play';
-        const playLabel = isTts ? `Pronounce ${formDisplay} (synthesized voice)` : `Pronounce ${formDisplay}`;
-        const playInner = isTts ? `${speakerSvg(14)}<span>TTS</span>` : speakerSvg(15);
+        const playLabel = isTts ? `pronounce ${formDisplay} (synthesized voice)` : `pronounce ${formDisplay}`;
+        const playInner = isTts ? `${speakerSvg(14)}<span>tts</span>` : speakerSvg(15);
         inspContent.innerHTML = `
             <div class="insp-top">
                 <span class="insp-form${tierClass}" lang="${lang}">${escapeHtml(formDisplay)}</span>
@@ -1671,7 +1809,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
                 <span class="insp-tense">${escapeHtml(info.cue)}</span>
             </div>
             <div class="insp-rule">${escapeHtml(info.usage)}</div>
-            ${exStr ? `<div class="insp-extra" lang="${lang}">Example: ${escapeHtml(exStr)}</div>` : ''}
+            ${exStr ? `<div class="insp-extra" lang="${lang}">example: ${escapeHtml(exStr)}</div>` : ''}
         `;
         if (announce) inspLive.textContent = `${info.full}: ${info.usage}`;
     };
@@ -1680,6 +1818,22 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         mobileWrap.dataset.activeTense = tk;
         mobileSelect.value = tk;
         let rows = '';
+        if (tk === 'meta') {
+            const metaRows = [
+                { label: 'infinitive', key: 'meta:inf' },
+                { label: lang === 'es' ? 'gerund' : 'present part.', key: 'meta:presp' },
+                { label: 'past part.', key: 'meta:pastp' },
+            ];
+            for (const mr of metaRows) {
+                const m = cellsByKey.get(mr.key);
+                if (!m) continue;
+                const tierCls = m.tier === 2 ? ' form--irregular' : m.tier === 1 ? ' form--pattern' : '';
+                const selCls = mr.key === selectedKey ? ' is-selected' : '';
+                rows += `<tr><th scope="row">${escapeHtml(mr.label)}</th><td><button type="button" class="conj-cell${tierCls}${selCls}" data-conj-key="${mr.key}" lang="${lang}">${escapeHtml(m.form)}<span class="conj-audio-icon" aria-hidden="true">${speakerSvg(14)}</span></button></td></tr>`;
+            }
+            mobileTbody.innerHTML = rows;
+            return;
+        }
         for (let i = 0; i < 6; i++) {
             const key = `${tk}:${i}`;
             const m = cellsByKey.get(key);
@@ -1697,11 +1851,13 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
     const selectCellKey = (key, { announce = true, focusDesktop = false } = {}) => {
         if (!cellsByKey.has(key)) return;
         selectedKey = key;
-        region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected').forEach((el) => el.classList.remove('is-selected'));
-        region.querySelectorAll('.conj-table .conj-cell[tabindex="0"]').forEach((el) => { el.tabIndex = -1; });
-        region.querySelectorAll(`.conj-cell[data-conj-key="${CSS.escape(key)}"]`).forEach((el) => {
+        region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected, .conj-corner-part.is-selected').forEach((el) => el.classList.remove('is-selected'));
+        if (!key.startsWith('meta:')) {
+            region.querySelectorAll('.conj-table .conj-cell[tabindex="0"]').forEach((el) => { el.tabIndex = -1; });
+        }
+        region.querySelectorAll(`[data-conj-key="${CSS.escape(key)}"]`).forEach((el) => {
             el.classList.add('is-selected');
-            if (el.closest('.conj-table')) {
+            if (el.closest('.conj-table') && el.classList.contains('conj-cell')) {
                 el.tabIndex = 0;
                 if (focusDesktop) el.focus();
             }
@@ -1711,11 +1867,11 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
 
     // Initial state
     if (defaultKey) renderInspectorForKey(defaultKey, { announce: false });
-    renderMobileTense(defaultTense);
+    renderMobileTense(defaultKey?.startsWith('meta:') ? 'meta' : defaultTense);
 
     // Hover previews immediately; pointer exit restores last explicit selection
     region.addEventListener('mouseover', (e) => {
-        const cell = e.target.closest('.conj-cell[data-conj-key]');
+        const cell = e.target.closest('[data-conj-key]');
         if (cell) {
             renderInspectorForKey(cell.dataset.conjKey, { announce: false });
             return;
@@ -1729,7 +1885,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
     });
 
     region.addEventListener('focusin', (e) => {
-        const cell = e.target.closest('.conj-cell[data-conj-key]');
+        const cell = e.target.closest('[data-conj-key]');
         if (cell) renderInspectorForKey(cell.dataset.conjKey, { announce: false });
         const th = e.target.closest('.conj-th-btn[data-tense-tip]');
         if (th) renderInspectorForTense(th.dataset.tenseTip, { announce: false });
@@ -1745,22 +1901,24 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         const stepBtn = e.target.closest('[data-mobile-tense-step]');
         if (stepBtn) {
             const delta = Number(stepBtn.dataset.mobileTenseStep);
-            const idx = conj.allTenses.indexOf(mobileWrap.dataset.activeTense);
-            const nextIdx = (idx + delta + conj.allTenses.length) % conj.allTenses.length;
-            const nextTense = conj.allTenses[nextIdx];
+            const idx = mobileTenseList.indexOf(mobileWrap.dataset.activeTense);
+            const nextIdx = (idx + delta + mobileTenseList.length) % mobileTenseList.length;
+            const nextTense = mobileTenseList[nextIdx];
             renderMobileTense(nextTense);
-            const firstCell = [0, 1, 2, 3, 4, 5].map((i) => `${nextTense}:${i}`).find((k) => cellsByKey.has(k));
+            const firstCell = nextTense === 'meta'
+                ? 'meta:inf'
+                : [0, 1, 2, 3, 4, 5].map((i) => `${nextTense}:${i}`).find((k) => cellsByKey.has(k));
             if (firstCell) selectCellKey(firstCell, { announce: true });
             return;
         }
         const th = e.target.closest('.conj-th-btn[data-tense-tip]');
         if (th) {
-            region.querySelectorAll('.conj-th-btn.is-selected').forEach((b) => b.classList.remove('is-selected'));
+            region.querySelectorAll('.conj-th-btn.is-selected, .conj-corner-part.is-selected').forEach((b) => b.classList.remove('is-selected'));
             th.classList.add('is-selected');
             renderInspectorForTense(th.dataset.tenseTip, { announce: true });
             return;
         }
-        const cell = e.target.closest('.conj-cell[data-conj-key]');
+        const cell = e.target.closest('[data-conj-key]');
         if (cell) {
             const key = cell.dataset.conjKey;
             selectCellKey(key, { announce: true });
@@ -1770,7 +1928,9 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
     mobileSelect.addEventListener('change', () => {
         const nextTense = mobileSelect.value;
         renderMobileTense(nextTense);
-        const firstCell = [0, 1, 2, 3, 4, 5].map((i) => `${nextTense}:${i}`).find((k) => cellsByKey.has(k));
+        const firstCell = nextTense === 'meta'
+            ? 'meta:inf'
+            : [0, 1, 2, 3, 4, 5].map((i) => `${nextTense}:${i}`).find((k) => cellsByKey.has(k));
         if (firstCell) selectCellKey(firstCell, { announce: true });
     });
 
@@ -1888,9 +2048,9 @@ function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = fal
     if (posStr) metaParts.push(`<span>${escapeHtml(posStr)}</span>`);
 
     const audioLabel = prefAudio
-        ? `Pronounce ${entry.word} (${prefAudio.name})`
-        : `Pronounce ${entry.word} (synthesized voice)`;
-    const ttsTag = prefAudio ? '' : `<span class="audio-tts-tag" aria-hidden="true">TTS</span>`;
+        ? `pronounce ${entry.word} (${prefAudio.name})`
+        : `pronounce ${entry.word} (synthesized voice)`;
+    const ttsTag = prefAudio ? '' : `<span class="audio-tts-tag" aria-hidden="true">tts</span>`;
     let audioHtml = `<span class="audio-group"><button type="button" class="audio-play-btn" data-action="play-entry" data-entry-id="${id}" title="${escapeHtml(audioLabel)}" aria-label="${escapeHtml(audioLabel)}">${speakerSvg(16)}${ttsTag}</button>`;
     if (audioOpts.length > 1) {
         audioHtml += `<button type="button" class="audio-chevron-btn" data-action="open-audio-menu" data-entry-id="${id}" aria-haspopup="menu" aria-expanded="false" aria-label="Choose pronunciation region (${escapeHtml(prefAudio.code)})"><span aria-hidden="true">▾</span></button>`;
@@ -1930,7 +2090,7 @@ function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = fal
         }
         if (untranslated.length && !openConj) {
             const exId = `${id}-uex-${idx}`;
-            exHtml += `<button type="button" class="more-examples-btn" data-action="toggle-untranslated" data-target="${exId}" aria-expanded="false">Show untranslated example</button>`;
+            exHtml += `<button type="button" class="more-examples-btn" data-action="toggle-untranslated" data-target="${exId}" aria-expanded="false">show untranslated example</button>`;
             exHtml += `<div id="${exId}" hidden>`;
             for (const ex of untranslated.slice(0, 2)) {
                 exHtml += `<p class="sense-example" lang="${lang}">${renderClickableExample(ex.text, slot)}</p>`;
@@ -1946,7 +2106,7 @@ function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = fal
         const moreId = `${id}-more-senses`;
         const extraLis = allSenses.slice(effectiveMax).map((s, j) => renderSenseLi(s, effectiveMax + j)).join('');
         sensesHtml += `<ol class="sense-list" id="${moreId}" hidden>${extraLis}</ol>`;
-        sensesHtml += `<p style="margin-top:10px"><button type="button" class="link-btn" data-action="expand-senses" data-target="${moreId}" data-count="${allSenses.length}" aria-expanded="false">Show all ${allSenses.length} senses</button></p>`;
+        sensesHtml += `<p style="margin-top:10px"><button type="button" class="link-btn" data-action="expand-senses" data-target="${moreId}" data-count="${allSenses.length}" aria-expanded="false">show all ${allSenses.length} senses</button></p>`;
     }
 
     // Disclosures BELOW senses (Conjugation, Inflections, Expressions, Synonyms, Related)
@@ -1954,11 +2114,11 @@ function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = fal
     const hasConj = entry.pos === 'verb' && entry.forms?.length > 4;
     if (hasConj) {
         const irrCount = entry.irr ? Object.keys(entry.irr).length : 0;
-        const preview = irrCount > 0 ? 'Patterns & irregulars' : 'Regular';
+        const preview = irrCount > 0 ? 'patterns & irregulars' : 'regular';
         discHtml += `
             <div class="disclosure-item${openConj ? ' is-open' : ''}" data-disclosure="conj" data-entry-id="${id}">
                 <button type="button" class="disclosure-trigger" data-action="toggle-disclosure" aria-expanded="${openConj ? 'true' : 'false'}">
-                    ${chevronSvg()}<span>Conjugation</span><span class="disclosure-preview">${escapeHtml(preview)}</span>
+                    ${chevronSvg()}<span>conjugation</span><span class="disclosure-preview">${escapeHtml(preview)}</span>
                 </button>
                 <div class="disclosure-panel"><div class="disclosure-inner" data-conj-mount="${id}"></div></div>
             </div>`;
@@ -1973,16 +2133,16 @@ function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = fal
         discHtml += `
             <div class="disclosure-item">
                 <button type="button" class="disclosure-trigger" data-action="toggle-disclosure" aria-expanded="false">
-                    ${chevronSvg()}<span>Inflections</span><span class="disclosure-preview" lang="${lang}">${escapeHtml(preview)}</span>
+                    ${chevronSvg()}<span>inflections</span><span class="disclosure-preview" lang="${lang}">${escapeHtml(preview)}</span>
                 </button>
                 <div class="disclosure-panel"><div class="disclosure-inner">${body}</div></div>
             </div>`;
     }
 
     const linkGroups = [
-        { key: 'der', title: 'Expressions' },
-        { key: 'syn', title: 'Synonyms' },
-        { key: 'rel', title: 'Related words' },
+        { key: 'der', title: 'expressions' },
+        { key: 'syn', title: 'synonyms' },
+        { key: 'rel', title: 'related words' },
     ];
     for (const grp of linkGroups) {
         const arr = (entry[grp.key] || []).filter((w) => typeof w === 'string' && w.trim());
@@ -2006,7 +2166,7 @@ function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = fal
             const cut = full.lastIndexOf(' ', 200);
             const shortText = full.slice(0, cut > 120 ? cut : 200) + '…';
             const etymId = `${id}-etym`;
-            etymHtml = `<div class="etymology"><p id="${etymId}-short">${escapeHtml(shortText)} <button type="button" class="etymology-toggle" data-action="toggle-etym" data-target="${etymId}" aria-expanded="false">More</button></p><p id="${etymId}-full" hidden>${escapeHtml(full)} <button type="button" class="etymology-toggle" data-action="toggle-etym" data-target="${etymId}" aria-expanded="true">Less</button></p></div>`;
+            etymHtml = `<div class="etymology"><p id="${etymId}-short">${escapeHtml(shortText)} <button type="button" class="etymology-toggle" data-action="toggle-etym" data-target="${etymId}" aria-expanded="false">more</button></p><p id="${etymId}-full" hidden>${escapeHtml(full)} <button type="button" class="etymology-toggle" data-action="toggle-etym" data-target="${etymId}" aria-expanded="true">less</button></p></div>`;
         } else {
             etymHtml = `<div class="etymology"><p>${escapeHtml(full)}</p></div>`;
         }
@@ -2188,7 +2348,7 @@ function renderSentenceBreakdown(slot, sentence, { pushHistory = false } = {}) {
         const lemmas = a.lemmas.slice(0, 3).filter((l) => slot.dict?.words?.[l]?.length);
         const chosenIdx = Math.min(lemmaPick, Math.max(0, lemmas.length - 1));
         const lemmaTabs = lemmas.length > 1
-            ? `<div class="sentence-lemma-bar" role="group" aria-label="Possible lemmas"><span>From:</span>${lemmas
+            ? `<div class="sentence-lemma-bar" role="group" aria-label="possible lemmas"><span>from:</span>${lemmas
                 .map((lem, li) => `<button type="button" class="sentence-lemma-tab${li === chosenIdx ? ' is-active' : ''}" data-action="pick-sentence-lemma" data-gloss-idx="${idx}" data-lemma-idx="${li}" lang="${slot.code}">${escapeHtml(lem)}</button>`)
                 .join('')}</div>`
             : '';
@@ -2222,17 +2382,17 @@ function buildInflectionSummary(slot, query, lemmaEntry) {
     const tags = hit?.tags || [];
     const cfg = getCfg(slot.code);
     let tense = '';
-    if (tags.includes('subjunctive') && tags.includes('imperfect')) tense = cfg.tenseMeta.simp?.label || 'Imperfect subjunctive';
-    else if (tags.includes('subjunctive')) tense = cfg.tenseMeta.subj?.label || 'Subjunctive';
-    else if (tags.includes('conditional')) tense = cfg.tenseMeta.cond?.label || 'Conditional';
-    else if (tags.includes('future')) tense = cfg.tenseMeta.fut?.label || 'Future';
-    else if (tags.includes('imperfect')) tense = cfg.tenseMeta.imp?.label || 'Imperfect';
-    else if (tags.includes('preterite')) tense = cfg.tenseMeta.pret?.label || 'Preterite';
-    else if (tags.includes('historic')) tense = cfg.tenseMeta.psim?.label || 'Passé simple';
-    else if (tags.includes('imperative')) tense = cfg.tenseMeta.imper?.label || 'Imperative';
-    else if (tags.includes('present')) tense = cfg.tenseMeta.pres?.label || 'Present';
-    else if (tags.includes('participle') && tags.includes('past')) tense = 'Past participle';
-    else if (tags.includes('gerund') || (tags.includes('participle') && tags.includes('present'))) tense = 'Gerund / participle';
+    if (tags.includes('subjunctive') && tags.includes('imperfect')) tense = cfg.tenseMeta.simp?.label || 'imperfect subjunctive';
+    else if (tags.includes('subjunctive')) tense = cfg.tenseMeta.subj?.label || 'subjunctive';
+    else if (tags.includes('conditional')) tense = cfg.tenseMeta.cond?.label || 'conditional';
+    else if (tags.includes('future')) tense = cfg.tenseMeta.fut?.label || 'future';
+    else if (tags.includes('imperfect')) tense = cfg.tenseMeta.imp?.label || 'imperfect';
+    else if (tags.includes('preterite')) tense = cfg.tenseMeta.pret?.label || 'preterite';
+    else if (tags.includes('historic')) tense = cfg.tenseMeta.psim?.label || 'passé simple';
+    else if (tags.includes('imperative')) tense = cfg.tenseMeta.imper?.label || 'imperative';
+    else if (tags.includes('present')) tense = cfg.tenseMeta.pres?.label || 'present';
+    else if (tags.includes('participle') && tags.includes('past')) tense = 'past participle';
+    else if (tags.includes('gerund') || (tags.includes('participle') && tags.includes('present'))) tense = 'gerund / participle';
 
     let person = '';
     if (tags.includes('first-person')) person = tags.includes('plural') ? cfg.personLabels[3] : cfg.personLabels[0];
@@ -2308,10 +2468,10 @@ function doTargetSearch(slot, query, { pushHistory = false, altBanner = null } =
     if (!candidates.length) {
         lastQueryState = { query, mode: 'target', isSentence: false, hadResults: false };
         if (slot.stage === 'loading2') {
-            resultEl.innerHTML = `<p class="alt-banner">Searching full ${escapeHtml(getCfg(slot.code).name)} dictionary…</p>`;
+            resultEl.innerHTML = `<p class="alt-banner">searching full ${escapeHtml(getCfg(slot.code).name)} dictionary…</p>`;
         } else {
-            resultEl.innerHTML = `${renderBannerHtml(altBanner)}<p class="alt-banner">No ${escapeHtml(getCfg(slot.code).name)} entry found for “${escapeHtml(query)}”.</p>`;
-            setStatus(`No results for ${query}`);
+            resultEl.innerHTML = `${renderBannerHtml(altBanner)}<p class="alt-banner">no ${escapeHtml(getCfg(slot.code).name)} entry found for “${escapeHtml(query)}”.</p>`;
+            setStatus(`no results for ${query}`);
         }
         return;
     }
@@ -2355,8 +2515,8 @@ function doEnSearch(slot, query, { pushHistory = false, altBanner = null } = {})
     const resolved = resolveEnglishQuery(slot, query);
     if (!resolved || !resolved.words.length) {
         lastQueryState = { query, mode: 'en', isSentence: false, hadResults: false };
-        resultEl.innerHTML = `${renderBannerHtml(altBanner)}<p class="alt-banner">No ${escapeHtml(getCfg(slot.code).name)} translation found for “${escapeHtml(query)}”.</p>`;
-        setStatus(`No translations for ${query}`);
+        resultEl.innerHTML = `${renderBannerHtml(altBanner)}<p class="alt-banner">no ${escapeHtml(getCfg(slot.code).name)} translation found for “${escapeHtml(query)}”.</p>`;
+        setStatus(`no translations for ${query}`);
         return;
     }
 
@@ -2370,9 +2530,9 @@ function doEnSearch(slot, query, { pushHistory = false, altBanner = null } = {})
     if (!entries.length) {
         lastQueryState = { query, mode: 'en', isSentence: false, hadResults: false };
         if (slot.stage === 'loading2') {
-            resultEl.innerHTML = `<p class="alt-banner">Searching full ${escapeHtml(getCfg(slot.code).name)} dictionary…</p>`;
+            resultEl.innerHTML = `<p class="alt-banner">searching full ${escapeHtml(getCfg(slot.code).name)} dictionary…</p>`;
         } else {
-            resultEl.innerHTML = `<p class="alt-banner">No loaded entry for “${escapeHtml(query)}”.</p>`;
+            resultEl.innerHTML = `<p class="alt-banner">no loaded entry for “${escapeHtml(query)}”.</p>`;
         }
         return;
     }
@@ -2512,7 +2672,7 @@ function gatherEnSuggestions(slot, query, limit = 5) {
             word: ew,
             meta: `→ ${targets.slice(0, 2).join(', ')}`,
             lang: 'en',
-            badge: 'EN',
+            badge: 'en',
             mode: 'en',
             rank: r,
             isExact: ew === low,
@@ -2632,7 +2792,7 @@ function closeOpenDialogs({ fromPopstate = false } = {}) {
 
 function renderSavedModal() {
     if (!savedWords.length) {
-        savedModalBody.innerHTML = '<p class="saved-empty">No saved words yet. Star any dictionary entry to build your study deck.</p>';
+        savedModalBody.innerHTML = '<p class="saved-empty">no saved words yet. star any dictionary entry to build your study deck.</p>';
         exportAnkiBtn.disabled = true;
         drillSavedBtn.disabled = true;
         return;
@@ -2643,7 +2803,7 @@ function renderSavedModal() {
 
     savedModalBody.innerHTML = savedWords
         .map((s, idx) =>
-            `<div class="saved-item"><button type="button" class="saved-item-btn" data-action="open-saved" data-word="${escapeHtml(s.word)}" data-lang="${escapeHtml(s.lang)}"><strong lang="${escapeHtml(s.lang)}">${escapeHtml(s.word)}</strong><span class="saved-lang-tag">${escapeHtml(s.lang.toUpperCase())}</span><span class="sugg-meta">${escapeHtml(s.gloss)}</span></button><button type="button" class="saved-remove-btn" data-action="remove-saved" data-idx="${idx}" aria-label="Remove ${escapeHtml(s.word)}">&times;</button></div>`
+            `<div class="saved-item"><button type="button" class="saved-item-btn" data-action="open-saved" data-word="${escapeHtml(s.word)}" data-lang="${escapeHtml(s.lang)}"><strong lang="${escapeHtml(s.lang)}">${escapeHtml(s.word)}</strong><span class="saved-lang-tag">${escapeHtml(s.lang)}</span><span class="sugg-meta">${escapeHtml(s.gloss)}</span></button><button type="button" class="saved-remove-btn" data-action="remove-saved" data-idx="${idx}" aria-label="remove ${escapeHtml(s.word)}">&times;</button></div>`
         )
         .join('');
 }
@@ -2789,15 +2949,15 @@ function nextDrillQuestion() {
     drillFeedbackEl.textContent = '';
     drillFeedbackEl.className = 'drill-feedback';
     drillInspectBtn.hidden = true;
-    drillSubmitBtn.textContent = 'Check';
+    drillSubmitBtn.textContent = 'check';
     drillInput.value = '';
 
     if (!verbs.length) {
         const msg = slot.stage === 'loading1'
-            ? 'Loading dictionary…'
+            ? 'loading dictionary…'
             : drillState.pool === 'saved'
-                ? `No saved ${cfg.name} verbs yet.`
-                : 'No verbs available for this pool.';
+                ? `no saved ${cfg.name} verbs yet.`
+                : 'no verbs available for this pool.';
         drillVerbEl.textContent = '—';
         drillGlossEl.textContent = msg;
         drillCueEl.textContent = '';
@@ -2857,7 +3017,7 @@ function nextDrillQuestion() {
     if (!chosen) {
         // P1 fix: never leave a stale prompt wired to an old answer!
         drillVerbEl.textContent = '—';
-        drillGlossEl.textContent = 'No matching forms for this tense and pool.';
+        drillGlossEl.textContent = 'no matching forms for this tense and pool.';
         drillCueEl.textContent = '';
         drillInput.disabled = true;
         drillSubmitBtn.disabled = true;
@@ -2927,7 +3087,7 @@ function checkDrillAnswer() {
             drillFeedbackEl.textContent = `✗ “${cleaned}” is a different form — expected ${cur.pronoun} ${cur.expected}`;
         } else {
             drillFeedbackEl.className = 'drill-feedback almost';
-            drillFeedbackEl.textContent = `Check the accent: ${cur.pronoun} ${cur.expected}`;
+            drillFeedbackEl.textContent = `check the accent: ${cur.pronoun} ${cur.expected}`;
         }
     } else {
         drillState.streak = 0;
@@ -2935,7 +3095,7 @@ function checkDrillAnswer() {
         drillFeedbackEl.textContent = `✗ ${cur.pronoun} ${cur.expected}${cur.reason ? ` — ${cur.reason}` : ''}`;
     }
 
-    drillSubmitBtn.textContent = 'Next →';
+    drillSubmitBtn.textContent = 'next →';
     drillInspectBtn.hidden = false;
     syncDrillChrome();
 }
@@ -3088,7 +3248,7 @@ statusEl.addEventListener('click', (e) => {
         const slot = getSlot(activeLang);
         slot.stage = 'stage1';
         slot.stage2Promise = null;
-        setStatus(`Retrying full ${getCfg(activeLang).name} dictionary…`);
+        setStatus(`retrying full ${getCfg(activeLang).name} dictionary…`);
         ensureLangFull(activeLang);
     }
 });
@@ -3137,7 +3297,7 @@ resultEl.addEventListener('click', (e) => {
         const willOpen = target.hidden;
         target.hidden = !willOpen;
         btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-        btn.textContent = willOpen ? 'Show fewer senses' : `Show all ${btn.dataset.count} senses`;
+        btn.textContent = willOpen ? 'show fewer senses' : `show all ${btn.dataset.count} senses`;
         return;
     }
     if (action === 'toggle-untranslated') {
@@ -3146,7 +3306,7 @@ resultEl.addEventListener('click', (e) => {
         const willShow = target.hidden;
         target.hidden = !willShow;
         btn.setAttribute('aria-expanded', willShow ? 'true' : 'false');
-        btn.textContent = willShow ? 'Hide untranslated example' : 'Show untranslated example';
+        btn.textContent = willShow ? 'hide untranslated example' : 'show untranslated example';
         return;
     }
     if (action === 'toggle-etym') {

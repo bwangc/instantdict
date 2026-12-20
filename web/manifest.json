@@ -1,7 +1,7 @@
 {
-  "name": "Instantdict — French & Spanish Dictionary",
-  "short_name": "Instantdict",
-  "description": "Fast, offline-capable French & Spanish ↔ English dictionary with smart verb conjugations, regional audio, idioms, and sentence glossing.",
+  "name": "instantdict — french & spanish dictionary",
+  "short_name": "instantdict",
+  "description": "fast, offline-capable french & spanish ↔ english dictionary with smart verb conjugations, regional audio, idioms, and sentence glossing.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

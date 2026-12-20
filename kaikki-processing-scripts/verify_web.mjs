@@ -328,7 +328,7 @@ async function run() {
                     hasLiveOnMain: document.getElementById('result').hasAttribute('aria-live'),
                 };
             })()`);
-            assert(boot.title === 'Instantdict', `Bad title: ${boot.title}`);
+            assert(boot.title === 'instantdict', `Bad title: ${boot.title}`);
             assert(boot.words > 85000 && boot.forms > 300000, `Unexpected FR counts: ${JSON.stringify(boot)}`);
             assert(boot.audioKeys.every((k) => k.split('|').length === 3), `Expected lemma|pos|form audio keys: ${JSON.stringify(boot.audioKeys)}`);
             assert(boot.starters === 3, `Expected 3 starter examples, got ${boot.starters}`);
@@ -378,7 +378,7 @@ async function run() {
             await cdp.eval(`(() => { const s = document.getElementById('search'); s.value = 'pain'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
             await new Promise((r) => setTimeout(r, 180));
             const painSuggs = await cdp.eval(`Array.from(document.querySelectorAll('#suggestions .suggestion-item')).map(el => el.querySelector('.sugg-badge')?.textContent)`);
-            assert(painSuggs.includes('FR') && painSuggs.includes('EN'), `Expected both FR & EN suggestions for "pain", got ${JSON.stringify(painSuggs)}`);
+            assert(painSuggs.includes('fr') && painSuggs.includes('en'), `Expected both fr & en suggestions for "pain", got ${JSON.stringify(painSuggs)}`);
 
             // Alt+M cycles mode cleanly
             await cdp.keyPress('m', 'KeyM', 77, 1); // modifiers=1 is Alt
@@ -400,8 +400,8 @@ async function run() {
                     exButtons: e.querySelectorAll('button.ex-word').length,
                 }));
             })()`);
-            assert(coeur[0].word === 'cœur' && coeur[0].lang === 'fr' && coeur[0].meta.includes('Top 500') && coeur[0].hasChevron, `Bad cœur entry: ${JSON.stringify(coeur)}`);
-            assert(!coeur[1]?.meta?.includes('Top 500'), `Proper noun Cœur must NOT inherit Top 500: ${JSON.stringify(coeur[1])}`);
+            assert(coeur[0].word === 'cœur' && coeur[0].lang === 'fr' && coeur[0].meta.includes('top 500') && coeur[0].hasChevron, `Bad cœur entry: ${JSON.stringify(coeur)}`);
+            assert(!coeur[1]?.meta?.includes('top 500'), `Proper noun Cœur must NOT inherit top 500: ${JSON.stringify(coeur[1])}`);
 
             // Open audio region popover, check regions, screenshot, then Escape restores focus
             await cdp.eval(`document.querySelector('.audio-chevron-btn').click()`);
@@ -450,7 +450,7 @@ async function run() {
                 const conjRect = document.querySelector('.conj-region').getBoundingClientRect();
                 const table = document.querySelector('.conj-table');
                 const tbodies = table.querySelectorAll('tbody');
-                const pcompTh = Array.from(table.querySelectorAll('th')).find(th => th.textContent.includes('Passé composé'));
+                const pcompTh = Array.from(table.querySelectorAll('th')).find(th => th.textContent.includes('passé composé'));
                 const tabZeroCells = table.querySelectorAll('.conj-cell[tabindex="0"]').length;
                 const insp = document.querySelector('.conj-inspector')?.innerText || '';
                 const matchedText = Array.from(table.querySelectorAll('.conj-cell.is-selected')).map(c => c.textContent.trim());
@@ -468,12 +468,30 @@ async function run() {
             assert(aller.tbodyCount === 2 && aller.pcompColspan === '2', `Expected unified 6-col table with Passé composé colspan=2: ${JSON.stringify(aller)}`);
             assert(aller.tabZeroCells === 1, `Expected roving tabindex (1 tab stop), got ${aller.tabZeroCells}`);
             assert(aller.matchedText.includes('vais') && aller.hasIrregClass, `Expected vais selected as irregular: ${JSON.stringify(aller)}`);
-            assert(aller.insp.includes('je vais') && aller.insp.includes('/vɛ/') && aller.insp.includes('Irregular present stem'), `Inspector content wrong: ${aller.insp}`);
+            assert(aller.insp.includes('je vais') && aller.insp.includes('/vɛ/') && aller.insp.includes('irregular present stem'), `Inspector content wrong: ${aller.insp}`);
             if (SCREENSHOTS_DIR) {
                 await cdp.eval(`document.querySelector('.conj-region').scrollIntoView({ block: 'end' })`);
                 await cdp.screenshot(path.join(SCREENSHOTS_DIR, '04-fr-conjugation-aller-light.png'));
                 await cdp.eval(`window.scrollTo(0, 0)`);
             }
+
+            // Mouseover infinitive, present participle, and past participle corner buttons!
+            const cornerTips = await cdp.eval(`(() => {
+                const region = document.querySelector('.conj-region');
+                const hoverText = (sel) => {
+                    const el = region.querySelector(sel);
+                    el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+                    return region.querySelector('.insp-content').textContent;
+                };
+                const inf = hoverText('[data-conj-key="meta:inf"]');
+                const presp = hoverText('[data-conj-key="meta:presp"]');
+                const pastp = hoverText('[data-conj-key="meta:pastp"]');
+                region.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+                return { inf, presp, pastp };
+            })()`);
+            assert(cornerTips.inf.includes('aller') && cornerTips.inf.includes('infinitive'), `Infinitive hover failed: ${JSON.stringify(cornerTips)}`);
+            assert(cornerTips.presp.includes('allant') && cornerTips.presp.includes('present participle'), `Present participle hover failed: ${JSON.stringify(cornerTips)}`);
+            assert(cornerTips.pastp.includes('allé') && cornerTips.pastp.includes('past participle'), `Past participle hover failed: ${JSON.stringify(cornerTips)}`);
 
             // Roving ArrowRight moves focus & updates inspector
             await cdp.eval(`document.querySelector('.conj-table .conj-cell[tabindex="0"]').focus()`);
@@ -520,6 +538,22 @@ async function run() {
             })()`);
             assert(pienso.heads[0] === 'pensar', `pensar MUST rank #1 ahead of pienso noun, got ${JSON.stringify(pienso.heads)}`);
             assert(pienso.insp.includes('e→ie') && pienso.selCls.includes('form--pattern'), `pienso inspector failed: ${JSON.stringify(pienso)}`);
+            const esCorner = await cdp.eval(`(() => {
+                const region = document.querySelector('.conj-region');
+                const hoverText = (sel) => {
+                    const el = region.querySelector(sel);
+                    el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+                    return region.querySelector('.insp-content').textContent;
+                };
+                const inf = hoverText('[data-conj-key="meta:inf"]');
+                const ger = hoverText('[data-conj-key="meta:presp"]');
+                const pp = hoverText('[data-conj-key="meta:pastp"]');
+                region.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+                return { inf, ger, pp };
+            })()`);
+            assert(esCorner.inf.includes('pensar') && esCorner.inf.includes('infinitive'), `ES infinitive hover failed: ${JSON.stringify(esCorner)}`);
+            assert(esCorner.ger.includes('pensando') && esCorner.ger.includes('gerund'), `ES gerund hover failed: ${JSON.stringify(esCorner)}`);
+            assert(esCorner.pp.includes('pensado') && esCorner.pp.includes('past participle'), `ES past participle hover failed: ${JSON.stringify(esCorner)}`);
             if (SCREENSHOTS_DIR) {
                 await cdp.eval(`document.querySelector('.conj-region').scrollIntoView({ block: 'end' })`);
                 await cdp.screenshot(path.join(SCREENSHOTS_DIR, '05-es-conjugation-pienso-dark.png'));
