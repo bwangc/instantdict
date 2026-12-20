@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'instantdict-shell-v4';
+const SHELL_CACHE = 'instantdict-shell-v5';
 const DATA_CACHE = 'instantdict-data-v2';
 
 const SHELL_ASSETS = [
@@ -109,8 +109,13 @@ self.addEventListener('fetch', (event) => {
                 try {
                     const res = await fetch(event.request);
                     if (res.ok) {
-                        await cache.put(event.request, res.clone());
-                        pruneOldDataVersions(cache, url.pathname, event.request.url);
+                        const copy = res.clone();
+                        // Never block or fail a live dictionary download on Cache Storage write/quota errors.
+                        event.waitUntil(
+                            cache.put(event.request, copy)
+                                .then(() => pruneOldDataVersions(cache, url.pathname, event.request.url))
+                                .catch(() => {})
+                        );
                     }
                     return res;
                 } catch (_) {

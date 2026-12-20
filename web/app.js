@@ -762,7 +762,7 @@ async function ensureLangLoaded(code) {
     return slot.stage1Promise;
 }
 
-function ensureLangFull(code) {
+function ensureLangFull(code, { isRetry = false } = {}) {
     const slot = getSlot(code);
     if (slot.stage === 'full' || slot.stage2Promise) return slot.stage2Promise;
     if (slot.stage !== 'stage1') return null;
@@ -794,11 +794,23 @@ function ensureLangFull(code) {
         return slot;
     })().catch((err) => {
         console.error(`Stage 2 load failed (${code}):`, err);
-        // Critical P0 fix: reset stage back to 'stage1' so retry works and spinner never sticks.
+        // Reset stage back to 'stage1' so retry works and spinner never sticks.
         slot.stage = 'stage1';
         slot.stage2Promise = null;
+        // Silently retry once if online (recovers cleanly from Service Worker takeover aborts or brief blips).
+        if (!isRetry && navigator.onLine !== false) {
+            setTimeout(() => {
+                if (getSlot(code).stage === 'stage1') ensureLangFull(code, { isRetry: true });
+            }, 600);
+            return null;
+        }
         if (activeLang === code) {
-            setStatus(`Core 10k ${getCfg(code).name} dictionary ready — full dictionary offline.`, 'error', { retryAction: 'retry-stage2' });
+            const name = getCfg(code).name;
+            if (navigator.onLine === false) {
+                setStatus(`Core 10k ${name} dictionary ready (offline).`);
+            } else {
+                setStatus(`Core 10k ${name} dictionary ready — couldn’t load full dictionary.`, 'error', { retryAction: 'retry-stage2' });
+            }
         }
         return null;
     });
@@ -3393,6 +3405,12 @@ function boot() {
 
     if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('./sw.js').catch(() => {});
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+            const slot = getSlot(activeLang);
+            if (slot.stage === 'stage1' && !slot.stage2Promise) {
+                ensureLangFull(activeLang, { isRetry: true });
+            }
+        });
     }
 
     ensureLangLoaded(activeLang).catch(() => {});
