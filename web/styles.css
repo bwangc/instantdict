@@ -842,6 +842,8 @@ td.conj-cell { width: auto; padding: 8px 10px; cursor: pointer; }
     position: sticky;
     bottom: 0;
     z-index: 1;
+    display: flex;
+    align-items: center;
     min-height: 84px;
     padding: 14px 16px;
     background: var(--subtle);
@@ -849,6 +851,9 @@ td.conj-cell { width: auto; padding: 8px 10px; cursor: pointer; }
     font-size: .875rem;
     color: var(--ink);
 }
+
+.insp-content { width: 100%; }
+.insp-empty { color: var(--muted); font-size: .8125rem; }
 
 .insp-top {
     display: flex;

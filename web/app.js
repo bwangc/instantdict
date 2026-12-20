@@ -1669,8 +1669,12 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
     }
 
     const activeMatches = matchedExact.size > 0 ? matchedExact : matchedLoose;
-    const defaultKey = Array.from(activeMatches)[0] || cellsByKey.keys().next().value || null;
-    const defaultTense = defaultKey && !defaultKey.startsWith('meta:') ? defaultKey.split(':')[0] : conj.allTenses[0];
+    const matchedKey = Array.from(activeMatches)[0] || null;
+    const firstGridKey = Array.from(cellsByKey.keys()).find((k) => !k.startsWith('meta:')) || null;
+    const initialFocusKey = (matchedKey && !matchedKey.startsWith('meta:')) ? matchedKey : firstGridKey;
+    const defaultTense = matchedKey
+        ? (matchedKey.startsWith('meta:') ? 'meta' : matchedKey.split(':')[0])
+        : conj.allTenses[0];
 
     const renderCellButton = (tk, i, isColspan) => {
         const key = `${tk}:${i}`;
@@ -1678,17 +1682,15 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         const colAttr = isColspan ? ' colspan="2"' : '';
         if (!m) return `<td${colAttr}><span class="conj-cell" aria-hidden="true">—</span></td>`;
         const tierCls = m.tier === 2 ? ' form--irregular' : m.tier === 1 ? ' form--pattern' : '';
-        const selCls = key === defaultKey ? ' is-selected' : '';
-        const tab = key === defaultKey ? '0' : '-1';
+        const tab = key === initialFocusKey ? '0' : '-1';
         const audioIcon = `<span class="conj-audio-icon" aria-hidden="true">${speakerSvg(14)}</span>`;
-        return `<td${colAttr}><button type="button" class="conj-cell${tierCls}${selCls}" data-conj-key="${key}" data-tense="${tk}" data-row="${i}" tabindex="${tab}" lang="${lang}">${escapeHtml(m.form)}${audioIcon}</button></td>`;
+        return `<td${colAttr}><button type="button" class="conj-cell${tierCls}" data-conj-key="${key}" data-tense="${tk}" data-row="${i}" tabindex="${tab}" lang="${lang}">${escapeHtml(m.form)}${audioIcon}</button></td>`;
     };
 
     const renderCorner1 = () => {
         const m = conj.metaForms?.inf;
         if (!m) return `<span class="conj-corner" lang="${lang}">${escapeHtml(entry.word)}</span>`;
-        const selCls = m.key === defaultKey ? ' is-selected' : '';
-        return `<button type="button" class="conj-th-btn conj-corner-btn${selCls}" data-conj-key="meta:inf" lang="${lang}">${escapeHtml(m.form)}</button>`;
+        return `<button type="button" class="conj-th-btn conj-corner-btn" data-conj-key="meta:inf" lang="${lang}">${escapeHtml(m.form)}</button>`;
     };
 
     const renderCorner2 = () => {
@@ -1697,13 +1699,11 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         if (!p1 && !p2) return `<span class="conj-corner">—</span>`;
         const parts = [];
         if (p1) {
-            const selCls = p1.key === defaultKey ? ' is-selected' : '';
-            parts.push(`<button type="button" class="conj-corner-part${selCls}" data-conj-key="meta:presp" lang="${lang}">${escapeHtml(p1.form)}</button>`);
+            parts.push(`<button type="button" class="conj-corner-part" data-conj-key="meta:presp" lang="${lang}">${escapeHtml(p1.form)}</button>`);
         }
         if (p2) {
             const tierCls = p2.tier === 2 ? ' form--irregular' : p2.tier === 1 ? ' form--pattern' : '';
-            const selCls = p2.key === defaultKey ? ' is-selected' : '';
-            parts.push(`<button type="button" class="conj-corner-part${tierCls}${selCls}" data-conj-key="meta:pastp" lang="${lang}">${escapeHtml(p2.form)}</button>`);
+            parts.push(`<button type="button" class="conj-corner-part${tierCls}" data-conj-key="meta:pastp" lang="${lang}">${escapeHtml(p2.form)}</button>`);
         }
         return `<span class="conj-corner-group">${parts.join('<span class="conj-corner-dot" aria-hidden="true">·</span>')}</span>`;
     };
@@ -1770,7 +1770,29 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
     const mobileSelect = region.querySelector('.conj-tense-select');
     const mobileTbody = region.querySelector('.conj-mobile-table tbody');
 
-    let selectedKey = defaultKey;
+    let selectedKey = null;
+    let selectedTense = null;
+
+    const renderInspectorEmpty = () => {
+        inspContent.innerHTML = `<div class="insp-empty">hover or click a form to inspect</div>`;
+    };
+
+    const restoreInspector = () => {
+        if (selectedKey) renderInspectorForKey(selectedKey, { announce: false });
+        else if (selectedTense) renderInspectorForTense(selectedTense, { announce: false });
+        else renderInspectorEmpty();
+    };
+
+    const clearSelection = () => {
+        const hadSelection = Boolean(selectedKey || selectedTense);
+        selectedKey = null;
+        selectedTense = null;
+        region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected, .conj-corner-part.is-selected').forEach((el) => el.classList.remove('is-selected'));
+        if (hadSelection || !inspContent.querySelector('.insp-empty')) {
+            renderInspectorEmpty();
+        }
+    };
+    region._clearSelection = clearSelection;
 
     const renderInspectorForKey = (key, { announce = false } = {}) => {
         const m = cellsByKey.get(key);
@@ -1851,6 +1873,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
     const selectCellKey = (key, { announce = true, focusDesktop = false } = {}) => {
         if (!cellsByKey.has(key)) return;
         selectedKey = key;
+        selectedTense = null;
         region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected, .conj-corner-part.is-selected').forEach((el) => el.classList.remove('is-selected'));
         if (!key.startsWith('meta:')) {
             region.querySelectorAll('.conj-table .conj-cell[tabindex="0"]').forEach((el) => { el.tabIndex = -1; });
@@ -1865,11 +1888,21 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         renderInspectorForKey(key, { announce });
     };
 
-    // Initial state
-    if (defaultKey) renderInspectorForKey(defaultKey, { announce: false });
-    renderMobileTense(defaultKey?.startsWith('meta:') ? 'meta' : defaultTense);
+    const selectTenseKey = (tk, { announce = true } = {}) => {
+        if (!cfg.tenseMeta[tk]) return;
+        selectedKey = null;
+        selectedTense = tk;
+        region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected, .conj-corner-part.is-selected').forEach((el) => el.classList.remove('is-selected'));
+        const th = region.querySelector(`.conj-th-btn[data-tense-tip="${CSS.escape(tk)}"]`);
+        if (th) th.classList.add('is-selected');
+        renderInspectorForTense(tk, { announce });
+    };
 
-    // Hover previews immediately; pointer exit restores last explicit selection
+    // Initial state: nothing selected by default
+    renderInspectorEmpty();
+    renderMobileTense(defaultTense);
+
+    // Hover previews immediately; pointer exit restores explicit selection or idle hint
     region.addEventListener('mouseover', (e) => {
         const cell = e.target.closest('[data-conj-key]');
         if (cell) {
@@ -1881,7 +1914,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
     });
 
     region.addEventListener('mouseleave', () => {
-        if (selectedKey) renderInspectorForKey(selectedKey, { announce: false });
+        restoreInspector();
     });
 
     region.addEventListener('focusin', (e) => {
@@ -1891,6 +1924,12 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         if (th) renderInspectorForTense(th.dataset.tenseTip, { announce: false });
     });
 
+    region.addEventListener('focusout', (e) => {
+        if (!region.contains(e.relatedTarget)) {
+            restoreInspector();
+        }
+    });
+
     region.addEventListener('click', (e) => {
         const playBtn = e.target.closest('[data-insp-play]');
         if (playBtn) {
@@ -1898,40 +1937,37 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
             if (m) playAudioUrl(m.audioUrl, { fallbackText: m.speakText, lang, region: preferredRegionByLang[lang], btn: playBtn });
             return;
         }
+        if (e.target.closest('.conj-inspector')) return;
         const stepBtn = e.target.closest('[data-mobile-tense-step]');
         if (stepBtn) {
             const delta = Number(stepBtn.dataset.mobileTenseStep);
             const idx = mobileTenseList.indexOf(mobileWrap.dataset.activeTense);
             const nextIdx = (idx + delta + mobileTenseList.length) % mobileTenseList.length;
             const nextTense = mobileTenseList[nextIdx];
+            clearSelection();
             renderMobileTense(nextTense);
-            const firstCell = nextTense === 'meta'
-                ? 'meta:inf'
-                : [0, 1, 2, 3, 4, 5].map((i) => `${nextTense}:${i}`).find((k) => cellsByKey.has(k));
-            if (firstCell) selectCellKey(firstCell, { announce: true });
             return;
         }
+        if (e.target.closest('.conj-mobile-nav')) return;
         const th = e.target.closest('.conj-th-btn[data-tense-tip]');
         if (th) {
-            region.querySelectorAll('.conj-th-btn.is-selected, .conj-corner-part.is-selected').forEach((b) => b.classList.remove('is-selected'));
-            th.classList.add('is-selected');
-            renderInspectorForTense(th.dataset.tenseTip, { announce: true });
+            selectTenseKey(th.dataset.tenseTip, { announce: true });
             return;
         }
         const cell = e.target.closest('[data-conj-key]');
         if (cell) {
-            const key = cell.dataset.conjKey;
-            selectCellKey(key, { announce: true });
+            selectCellKey(cell.dataset.conjKey, { announce: true });
+            return;
+        }
+        if (!e.target.closest('.conj-corner-group')) {
+            clearSelection();
         }
     });
 
     mobileSelect.addEventListener('change', () => {
         const nextTense = mobileSelect.value;
+        clearSelection();
         renderMobileTense(nextTense);
-        const firstCell = nextTense === 'meta'
-            ? 'meta:inf'
-            : [0, 1, 2, 3, 4, 5].map((i) => `${nextTense}:${i}`).find((k) => cellsByKey.has(k));
-        if (firstCell) selectCellKey(firstCell, { announce: true });
     });
 
     // Roving arrow-key navigation across desktop table cells (1 tab stop for entire grid!)
@@ -3519,6 +3555,8 @@ document.addEventListener('keydown', (e) => {
     } else if (e.key === 'd') {
         e.preventDefault();
         openDrillModal();
+    } else if (e.key === 'Escape') {
+        resultEl.querySelectorAll('.conj-region').forEach((region) => region._clearSelection?.());
     }
 });
 
@@ -3529,6 +3567,9 @@ document.addEventListener('click', (e) => {
     if (currentSuggestions.length && !searchContainer.contains(e.target)) {
         hideSuggestions();
     }
+    resultEl.querySelectorAll('.conj-region').forEach((region) => {
+        if (!region.contains(e.target)) region._clearSelection?.();
+    });
 });
 
 window.addEventListener('popstate', () => {

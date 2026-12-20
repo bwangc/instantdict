@@ -452,28 +452,57 @@ async function run() {
                 const tbodies = table.querySelectorAll('tbody');
                 const pcompTh = Array.from(table.querySelectorAll('th')).find(th => th.textContent.includes('passé composé'));
                 const tabZeroCells = table.querySelectorAll('.conj-cell[tabindex="0"]').length;
-                const insp = document.querySelector('.conj-inspector')?.innerText || '';
-                const matchedText = Array.from(table.querySelectorAll('.conj-cell.is-selected')).map(c => c.textContent.trim());
+                const tabZeroKey = table.querySelector('.conj-cell[tabindex="0"]')?.dataset?.conjKey;
+                const initSelected = table.querySelectorAll('.is-selected').length;
+                const initInsp = document.querySelector('.conj-inspector')?.innerText || '';
+                const vaisCell = table.querySelector('.conj-cell[data-conj-key="pres:0"]');
+                vaisCell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+                const hoverInsp = document.querySelector('.conj-inspector')?.innerText || '';
+                document.querySelector('.conj-region').dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+                const leaveInsp = document.querySelector('.conj-inspector')?.innerText || '';
                 return {
                     sensesAboveConj: senseRect.top < conjRect.top,
                     tbodyCount: tbodies.length,
                     pcompColspan: pcompTh?.getAttribute('colspan'),
                     tabZeroCells,
-                    insp,
-                    matchedText,
-                    hasIrregClass: !!table.querySelector('.conj-cell.is-selected.form--irregular'),
+                    tabZeroKey,
+                    initSelected,
+                    initInsp,
+                    hoverInsp,
+                    leaveInsp,
+                    hasIrregClass: vaisCell.classList.contains('form--irregular'),
                 };
             })()`);
             assert(aller.sensesAboveConj, 'Definitions MUST render above conjugation table');
             assert(aller.tbodyCount === 2 && aller.pcompColspan === '2', `Expected unified 6-col table with Passé composé colspan=2: ${JSON.stringify(aller)}`);
-            assert(aller.tabZeroCells === 1, `Expected roving tabindex (1 tab stop), got ${aller.tabZeroCells}`);
-            assert(aller.matchedText.includes('vais') && aller.hasIrregClass, `Expected vais selected as irregular: ${JSON.stringify(aller)}`);
-            assert(aller.insp.includes('je vais') && aller.insp.includes('/vɛ/') && aller.insp.includes('irregular present stem'), `Inspector content wrong: ${aller.insp}`);
+            assert(aller.tabZeroCells === 1 && aller.tabZeroKey === 'pres:0', `Expected roving tabindex on pres:0, got ${JSON.stringify(aller)}`);
+            assert(aller.initSelected === 0 && aller.initInsp.includes('hover or click a form to inspect'), `Should NOT select a conjugation by default: ${JSON.stringify(aller)}`);
+            assert(aller.hasIrregClass && aller.hoverInsp.includes('je vais') && aller.hoverInsp.includes('/vɛ/') && aller.hoverInsp.includes('irregular present stem'), `Hover inspector content wrong: ${aller.hoverInsp}`);
+            assert(aller.leaveInsp.includes('hover or click a form to inspect'), `Mouseleave without selection should restore idle hint: ${aller.leaveInsp}`);
             if (SCREENSHOTS_DIR) {
                 await cdp.eval(`document.querySelector('.conj-region').scrollIntoView({ block: 'end' })`);
                 await cdp.screenshot(path.join(SCREENSHOTS_DIR, '04-fr-conjugation-aller-light.png'));
                 await cdp.eval(`window.scrollTo(0, 0)`);
             }
+
+            // Click selects cell, keeps it on mouseleave & inspector click, and clears when clicking outside
+            const clickOutside = await cdp.eval(`(() => {
+                const region = document.querySelector('.conj-region');
+                const vaisCell = region.querySelector('.conj-cell[data-conj-key="pres:0"]');
+                vaisCell.click();
+                region.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+                const afterClickSel = region.querySelectorAll('.is-selected').length;
+                const afterClickInsp = region.querySelector('.conj-inspector').innerText;
+                region.querySelector('.conj-inspector').click();
+                const afterInspClickSel = region.querySelectorAll('.is-selected').length;
+                document.querySelector('.headword').click();
+                const afterOutsideSel = region.querySelectorAll('.is-selected').length;
+                const afterOutsideInsp = region.querySelector('.conj-inspector').innerText;
+                return { afterClickSel, afterClickInsp, afterInspClickSel, afterOutsideSel, afterOutsideInsp };
+            })()`);
+            assert(clickOutside.afterClickSel >= 1 && clickOutside.afterClickInsp.includes('je vais'), `Click should select cell: ${JSON.stringify(clickOutside)}`);
+            assert(clickOutside.afterInspClickSel >= 1, `Clicking inside inspector should keep selection: ${JSON.stringify(clickOutside)}`);
+            assert(clickOutside.afterOutsideSel === 0 && clickOutside.afterOutsideInsp.includes('hover or click a form to inspect'), `Clicking outside should clear selection: ${JSON.stringify(clickOutside)}`);
 
             // Mouseover infinitive, present participle, and past participle corner buttons!
             const cornerTips = await cdp.eval(`(() => {
@@ -499,10 +528,13 @@ async function run() {
             const afterArrow = await cdp.eval(`document.querySelector('.conj-inspector .insp-form')?.textContent`);
             assert(afterArrow && afterArrow.includes('allais'), `ArrowRight should advance to allais, got "${afterArrow}"`);
 
-            // Accent-strict highlight: "parle" must NOT highlight "parlé" in Passé composé!
+            // Accent-strict initial focus & no default selection: "parle" targets exact "parle" (not "parlé") without selecting
             await searchNow('parle');
-            const parleSel = await cdp.eval(`Array.from(document.querySelectorAll('.conj-table .conj-cell.is-selected')).map(c => c.textContent.trim())`);
-            assert(parleSel.length === 1 && parleSel[0] === 'parle', `parle should select exact "parle" only, got ${JSON.stringify(parleSel)}`);
+            const parleCheck = await cdp.eval(`({
+                selectedCount: document.querySelectorAll('.conj-table .is-selected').length,
+                focusText: document.querySelector('.conj-table .conj-cell[tabindex="0"]')?.textContent?.trim(),
+            })`);
+            assert(parleCheck.selectedCount === 0 && parleCheck.focusText === 'parle', `parle should target exact "parle" without selecting by default, got ${JSON.stringify(parleCheck)}`);
 
             // Verify golden verb tiers: commencer c→ç (Tier 1 pattern), arriver être PP NOT irregular!
             await searchNow('commencer');
@@ -532,12 +564,19 @@ async function run() {
             await searchNow('pienso');
             const pienso = await cdp.eval(`(() => {
                 const heads = Array.from(document.querySelectorAll('.headword')).map(h => h.textContent);
+                const initSelected = document.querySelectorAll('.conj-table .is-selected').length;
+                const cell = document.querySelector('.conj-table .conj-cell[data-conj-key="pres:0"]');
+                cell.click();
                 const insp = document.querySelector('.conj-inspector')?.innerText || '';
                 const selCls = document.querySelector('.conj-table .conj-cell.is-selected')?.className || '';
-                return { heads, insp, selCls };
+                document.querySelector('.headword').click();
+                const afterOutside = document.querySelectorAll('.conj-table .is-selected').length;
+                return { heads, initSelected, insp, selCls, afterOutside };
             })()`);
             assert(pienso.heads[0] === 'pensar', `pensar MUST rank #1 ahead of pienso noun, got ${JSON.stringify(pienso.heads)}`);
+            assert(pienso.initSelected === 0, `pienso should not select a cell by default: ${JSON.stringify(pienso)}`);
             assert(pienso.insp.includes('e→ie') && pienso.selCls.includes('form--pattern'), `pienso inspector failed: ${JSON.stringify(pienso)}`);
+            assert(pienso.afterOutside === 0, `Clicking outside should clear ES selection: ${JSON.stringify(pienso)}`);
             const esCorner = await cdp.eval(`(() => {
                 const region = document.querySelector('.conj-region');
                 const hoverText = (sel) => {
@@ -561,10 +600,14 @@ async function run() {
             }
             await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
 
-            // habló accent-strictness (must select pret:2 habló, NOT pres:0 hablo)
+            // habló accent-strictness (targets pret:2 habló on mobile/roving focus without selecting by default)
             await searchNow('habló');
-            const habloKey = await cdp.eval(`document.querySelector('.conj-table .conj-cell.is-selected')?.dataset?.conjKey`);
-            assert(habloKey === 'pret:2', `habló should select pret:2, got "${habloKey}"`);
+            const habloCheck = await cdp.eval(`({
+                selectedCount: document.querySelectorAll('.conj-table .is-selected').length,
+                focusKey: document.querySelector('.conj-table .conj-cell[tabindex="0"]')?.dataset?.conjKey,
+                mobileTense: document.querySelector('.conj-mobile')?.dataset?.activeTense,
+            })`);
+            assert(habloCheck.selectedCount === 0 && habloCheck.focusKey === 'pret:2' && habloCheck.mobileTense === 'pret', `habló should target pret:2 without selecting by default: ${JSON.stringify(habloCheck)}`);
 
             // Spanish enclitic "dame" -> dar
             await searchNow('dame');
