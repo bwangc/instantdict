@@ -450,15 +450,59 @@ function shortenGloss(gloss, maxLen = 46) {
     if (!gloss) return '';
     let s = gloss.split(';')[0].trim();
     s = s.replace(/\s*\([^)]{16,}\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
-    if (s.length > maxLen) s = s.slice(0, maxLen - 1).trimEnd() + '…';
+    if (s.length > maxLen) {
+        const cut = s.lastIndexOf(' ', maxLen - 1);
+        const head = s.slice(0, cut > Math.floor(maxLen * 0.5) ? cut : maxLen - 1);
+        s = head.replace(/[,;:.\s]+$/, '') + '…';
+    }
     return s;
 }
+
+const CLOSED_CLASS_POS = new Set(['article', 'det', 'pron', 'prep', 'conj', 'particle']);
+const LETTER_OR_NOTE_RE = /^(?:(?:the )?name of the (?:latin|greek|arabic)|the (?:first|second|third|fourth|fifth|sixth|seventh) (?:note|letter)|(?:do|re|mi|fa|sol|la|si|ti),?\s+the note)/i;
 
 function getEntryRank(entry, slot, key) {
     if (typeof entry?.rank === 'number') return entry.rank;
     if (entry?.pos === 'name') return Infinity;
     const r = slot?.wordRank?.get(key || entry?.word?.toLowerCase());
     return typeof r === 'number' ? r : Infinity;
+}
+
+function getEntryPosPriority(entry, slot, key) {
+    const cfg = getCfg(slot.code);
+    const k = (key || entry?.word || '').toLowerCase();
+    const gram = cfg.grammarGloss?.[k];
+    if (gram?.pos) {
+        const gp = gram.pos === 'art' ? 'article' : gram.pos;
+        if (entry.pos === gp || (gp === 'article' && entry.pos === 'det')) return 0;
+    }
+    const gloss0 = entry?.senses?.[0]?.gloss || '';
+    if (entry.pos === 'noun' && LETTER_OR_NOTE_RE.test(gloss0)) return 4;
+    const r = getEntryRank(entry, slot, k);
+    if (r <= 250 && CLOSED_CLASS_POS.has(entry.pos)) return 1;
+    if (r <= 110 && entry.pos === 'adv') return 1;
+    if (entry.pos === 'name') return 5;
+    return 2;
+}
+
+function pickPrimaryEntry(slot, word) {
+    const list = slot.dict?.words?.[word];
+    if (!list?.length) return null;
+    if (list.length === 1) return list[0];
+    let best = list[0];
+    let bestRank = getEntryRank(best, slot, word);
+    let bestPrio = getEntryPosPriority(best, slot, word);
+    for (let i = 1; i < list.length; i++) {
+        const e = list[i];
+        const r = getEntryRank(e, slot, word);
+        const p = getEntryPosPriority(e, slot, word);
+        if (r < bestRank || (r === bestRank && p < bestPrio)) {
+            best = e;
+            bestRank = r;
+            bestPrio = p;
+        }
+    }
+    return best;
 }
 
 function formatFreqLabel(rank) {
@@ -625,7 +669,7 @@ function renderHomeHelpers() {
         recent
             .map((r) => `<button type="button" data-action="recent" data-query="${escapeHtml(r.q)}">${escapeHtml(r.q)}</button>`)
             .join('<span aria-hidden="true">·</span>') +
-        `<button type="button" data-action="clear-recent" aria-label="clear recent searches">clear</button>`;
+        `<button type="button" class="recent-clear-btn" data-action="clear-recent" aria-label="clear recent searches">clear</button>`;
 }
 
 // --- URL & History Routing ---
@@ -866,10 +910,10 @@ function syncSwitcherUi() {
 function syncModeUi({ persist = false } = {}) {
     const cfg = getCfg(activeLang);
     let label = 'auto';
-    let placeholder = `search ${cfg.name} or english, or paste a sentence…`;
+    let placeholder = `search ${cfg.name}, english, or a sentence…`;
     if (langMode === 'target') {
         label = `${cfg.short}→en`;
-        placeholder = `search ${cfg.name} words or paste a sentence…`;
+        placeholder = `search ${cfg.name} or a sentence…`;
     } else if (langMode === 'en') {
         label = `en→${cfg.short}`;
         placeholder = `search english to ${cfg.name}…`;
@@ -1405,7 +1449,7 @@ function extractFrConjugationData(entry, slot) {
     const infDesc = [
         isPronom ? 'pronominal' : (hasIrr ? 'irregular / pattern' : 'regular'),
         grp ? `${grp} verb` : 'verb',
-        usesEtre ? '(auxiliary être)' : '(auxiliary avoir)',
+        usesEtre ? '· used with être' : '· used with avoir',
     ].join(' ');
     const ppIrr = getIrrMeta(entry, 'pcomp', 0);
     const metaForms = {
@@ -1414,25 +1458,25 @@ function extractFrConjugationData(entry, slot) {
             form: word,
             speakText: word,
             pronoun: '',
-            personLabel: 'base form',
+            personLabel: '',
             tenseLabel: 'infinitive',
             ipa: entry.ipa || '',
             audioUrl: getPreferredAudio(entry, 'fr')?.url || null,
             tier: 0,
             reason: infDesc,
-            extra: 'used after modal verbs, prepositions, and as the dictionary headword',
+            extra: '',
         },
         presp: presPart ? {
             key: 'meta:presp',
             form: presPart,
             speakText: presPart,
             pronoun: '',
-            personLabel: 'participe présent',
+            personLabel: '',
             tenseLabel: 'present participle',
             ipa: presPartObj?.ipa || '',
             audioUrl: slot.formAudio[`${word}|verb|${presPart}`] || null,
             tier: 0,
-            reason: 'used with « en » for simultaneous actions (« en ' + presPart + ' ») or as an adjective',
+            reason: `used with « en » (« en ${presPart} ») or as an adjective`,
             extra: '',
         } : null,
         pastp: pp ? {
@@ -1440,13 +1484,13 @@ function extractFrConjugationData(entry, slot) {
             form: pp,
             speakText: pp,
             pronoun: '',
-            personLabel: 'participe passé',
+            personLabel: '',
             tenseLabel: 'past participle',
             ipa: pastPartObj?.ipa || '',
             audioUrl: slot.formAudio[`${word}|verb|${pp}`] || null,
             tier: ppIrr.tier,
-            reason: ppIrr.reason || (usesEtre ? 'regular past participle (takes auxiliary être)' : 'regular past participle'),
-            extra: 'used to form compound tenses (passé composé) and as an adjective',
+            reason: ppIrr.reason || (usesEtre ? 'regular · used with être' : 'regular · used with avoir'),
+            extra: '',
         } : null,
     };
 
@@ -1555,25 +1599,25 @@ function extractEsConjugationData(entry, slot) {
             form: word,
             speakText: word,
             pronoun: '',
-            personLabel: 'base form',
+            personLabel: '',
             tenseLabel: 'infinitive',
             ipa: entry.ipa || '',
             audioUrl: getPreferredAudio(entry, 'es')?.url || null,
             tier: 0,
             reason: infDesc,
-            extra: 'used after modal verbs, prepositions, and as the dictionary headword',
+            extra: '',
         },
         presp: gerund ? {
             key: 'meta:presp',
             form: gerund,
             speakText: gerund,
             pronoun: '',
-            personLabel: 'gerundio',
+            personLabel: '',
             tenseLabel: 'gerund',
             ipa: gerundObj?.ipa || '',
             audioUrl: slot.formAudio[`${word}|verb|${gerund}`] || null,
             tier: 0,
-            reason: 'used with estar for progressive actions (« estoy ' + gerund + ' »)',
+            reason: `used with estar for ongoing actions (« estoy ${gerund} »)`,
             extra: '',
         } : null,
         pastp: pp ? {
@@ -1581,13 +1625,13 @@ function extractEsConjugationData(entry, slot) {
             form: pp,
             speakText: pp,
             pronoun: '',
-            personLabel: 'participio',
+            personLabel: '',
             tenseLabel: 'past participle',
             ipa: pastPartObj?.ipa || '',
             audioUrl: slot.formAudio[`${word}|verb|${pp}`] || null,
             tier: ppIrr.tier,
-            reason: ppIrr.reason || 'regular past participle',
-            extra: 'used with haber for perfect tenses and as an adjective',
+            reason: ppIrr.reason || 'regular · used with haber',
+            extra: '',
         } : null,
     };
 
@@ -1612,7 +1656,9 @@ function formatLearnerRule(reason) {
         .toLowerCase();
 }
 
-function getIrrMeta(entry, tenseKey, personIdx) {
+const ES_IRREG_TU_IMPER = new Set(['ve', 'sé', 'di', 'haz', 'pon', 'sal', 'ten', 'ven']);
+
+function getIrrMeta(entry, tenseKey, personIdx, lang = '', form = '') {
     const irr = entry.irr;
     if (!irr) return { tier: 0, reason: '' };
     if (tenseKey === 'pcomp' || tenseKey === 'perf') {
@@ -1622,6 +1668,22 @@ function getIrrMeta(entry, tenseKey, personIdx) {
     }
     const hit = irr[`${tenseKey}:${personIdx}`];
     if (hit) return { tier: hit[0], reason: formatLearnerRule(hit[1]) };
+    if (tenseKey === 'imper') {
+        if (lang === 'fr') {
+            const base = irr[`pres:${personIdx}`] || (['être', 'avoir', 'savoir', 'vouloir'].includes(entry.word) ? irr[`subj:${personIdx}`] : null);
+            if (base) return { tier: base[0], reason: formatLearnerRule(base[1]) };
+        } else if (lang === 'es') {
+            if (personIdx === 1) {
+                const fLow = (form || '').split(' / ')[0].toLowerCase();
+                if (ES_IRREG_TU_IMPER.has(fLow)) return { tier: 2, reason: 'irregular tú imperative' };
+                const base = irr['pres:2'];
+                if (base) return { tier: base[0], reason: formatLearnerRule(base[1]) };
+            } else if (personIdx === 2 || personIdx === 3 || personIdx === 5) {
+                const base = irr[`subj:${personIdx}`];
+                if (base) return { tier: base[0], reason: formatLearnerRule(base[1]) };
+            }
+        }
+    }
     return { tier: 0, reason: '' };
 }
 
@@ -1664,7 +1726,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
             const c = arr[i];
             if (!c) continue;
             const key = `${tk}:${i}`;
-            const irr = getIrrMeta(entry, tk, i);
+            const irr = getIrrMeta(entry, tk, i, lang, c.plain || c.form);
             const pronoun = lang === 'fr' ? formatFrPronoun(i, c.form) : cfg.persons[i];
             const tenseInfo = cfg.tenseMeta[tk];
             const isCompound = tk === 'pcomp' || tk === 'perf';
@@ -1740,7 +1802,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
             const tierCls = p2.tier === 2 ? ' form--irregular' : p2.tier === 1 ? ' form--pattern' : '';
             parts.push(`<button type="button" class="conj-corner-part${tierCls}" data-conj-key="meta:pastp" lang="${lang}">${escapeHtml(p2.form)}</button>`);
         }
-        return `<span class="conj-corner-group">${parts.join('<span class="conj-corner-dot" aria-hidden="true">·</span>')}</span>`;
+        return `<span class="conj-corner-group">${parts.join('')}</span>`;
     };
 
     const renderHeaderRow = (cornerHtml, tenseKeys) => {
@@ -1838,19 +1900,19 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         const playCls = isTts ? 'insp-play insp-play--tts' : 'insp-play';
         const playLabel = isTts ? `pronounce ${formDisplay} (synthesized voice)` : `pronounce ${formDisplay}`;
         const playInner = isTts ? `${speakerSvg(14)}<span>tts</span>` : speakerSvg(15);
+        const tenseInfoText = [m.tenseLabel, m.personLabel].filter(Boolean).join(', ');
         inspContent.innerHTML = `
             <div class="insp-top">
                 <span class="insp-form${tierClass}" lang="${lang}">${escapeHtml(formDisplay)}</span>
                 ${m.ipa ? `<span class="insp-ipa">${escapeHtml(m.ipa)}</span>` : ''}
                 <span class="insp-sep" aria-hidden="true">·</span>
-                <span class="insp-tense">${escapeHtml(m.tenseLabel)}, ${escapeHtml(m.personLabel)}</span>
+                <span class="insp-tense">${escapeHtml(tenseInfoText)}</span>
                 <button type="button" class="${playCls}" data-insp-play="${escapeHtml(key)}" title="${escapeHtml(playLabel)}" aria-label="${escapeHtml(playLabel)}">${playInner}</button>
             </div>
-            <div class="insp-rule">${escapeHtml(m.reason)}</div>
-            ${m.extra ? `<div class="insp-extra">${escapeHtml(m.extra)}</div>` : ''}
+            <div class="insp-rule">${escapeHtml(m.reason)}${m.extra ? `<span class="insp-extra"> · ${escapeHtml(m.extra)}</span>` : ''}</div>
         `;
         if (announce) {
-            inspLive.textContent = `${formDisplay}. ${m.tenseLabel}, ${m.personLabel}. ${m.reason}`;
+            inspLive.textContent = `${formDisplay}. ${tenseInfoText}. ${m.reason}`;
         }
     };
 
@@ -1865,8 +1927,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
                 <span class="insp-sep" aria-hidden="true">·</span>
                 <span class="insp-tense">${escapeHtml(info.cue)}</span>
             </div>
-            <div class="insp-rule">${escapeHtml(info.usage)}</div>
-            ${exStr ? `<div class="insp-extra" lang="${lang}">example: ${escapeHtml(exStr)}</div>` : ''}
+            <div class="insp-rule">${escapeHtml(info.usage)}${exStr ? `<span class="insp-extra" lang="${lang}"> · e.g. ${escapeHtml(exStr)}</span>` : ''}</div>
         `;
         if (announce) inspLive.textContent = `${info.full}: ${info.usage}`;
     };
@@ -1921,6 +1982,9 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
             }
         });
         renderInspectorForKey(key, { announce });
+        if (announce && window.matchMedia('(max-width: 599px)').matches) {
+            region.querySelector('.conj-inspector')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
     };
 
     const selectTenseKey = (tk, { announce = true } = {}) => {
@@ -2136,10 +2200,10 @@ function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = fal
     const maxExPerSense = openConj ? 1 : 2;
     const shownSlice = allSenses.slice(0, effectiveMax);
     const sharedTags = new Set();
+    const sharedTagSet = new Set(['transitive', 'intransitive', 'reflexive', 'invariable', 'countable', 'uncountable']);
     if (shownSlice.length >= 2) {
         for (const t of (shownSlice[0].tags || [])) {
-            if ((t === 'transitive' || t === 'intransitive' || t === 'reflexive') &&
-                shownSlice.every((s) => (s.tags || []).includes(t))) {
+            if (sharedTagSet.has(t) && shownSlice.every((s) => (s.tags || []).includes(t))) {
                 sharedTags.add(t);
             }
         }
@@ -2235,7 +2299,9 @@ function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = fal
         const full = entry.etymology.trim();
         if (full.length > 220) {
             const cut = full.lastIndexOf(' ', 200);
-            const shortText = full.slice(0, cut > 120 ? cut : 200) + '…';
+            let head = full.slice(0, cut > 120 ? cut : 200).trimEnd();
+            head = head.replace(/(?:,\s*|\s+)(?:i\.e|e\.g|cf|etc|lit|approx)\.?$/i, '').replace(/[,;:.\-–—…\s]+$/, '');
+            const shortText = head + '…';
             const etymId = `${id}-etym`;
             etymHtml = `<div class="etymology"><p id="${etymId}-short">${escapeHtml(shortText)} <button type="button" class="etymology-toggle" data-action="toggle-etym" data-target="${etymId}" aria-expanded="false">more</button></p><p id="${etymId}-full" hidden>${escapeHtml(full)} <button type="button" class="etymology-toggle" data-action="toggle-etym" data-target="${etymId}" aria-expanded="true">less</button></p></div>`;
         } else {
@@ -2533,7 +2599,8 @@ function doTargetSearch(slot, query, { pushHistory = false, altBanner = null } =
             // Otherwise exact direct headword stays first (e.g., "parle" / "livre" noun vs verb "livrer").
             return a.isForm ? 1 : -1;
         }
-        return a.rank - b.rank;
+        if (a.rank !== b.rank) return a.rank - b.rank;
+        return getEntryPosPriority(a.entry, slot, a.key) - getEntryPosPriority(b.entry, slot, b.key);
     });
 
     if (!candidates.length) {
@@ -2593,8 +2660,8 @@ function doEnSearch(slot, query, { pushHistory = false, altBanner = null } = {})
 
     const entries = [];
     for (const w of resolved.words.slice(0, 8)) {
-        const list = slot.dict?.words?.[w];
-        if (list?.length) entries.push(list[0]);
+        const primary = pickPrimaryEntry(slot, w);
+        if (primary) entries.push(primary);
         if (entries.length >= 6) break;
     }
 
@@ -2664,6 +2731,7 @@ function runQuery(rawQuery, { pushHistory = false, showSuggestions = false } = {
 
 function hideSuggestions() {
     suggestionsEl.innerHTML = '';
+    suggestionsEl.hidden = true;
     currentSuggestions = [];
     selectedIdx = -1;
     searchInput.setAttribute('aria-expanded', 'false');
@@ -2733,14 +2801,16 @@ function gatherTargetSuggestions(slot, query, limit = 6) {
         .sort((a, b) => (a.pinExact !== b.pinExact ? (a.pinExact ? -1 : 1) : a.rank - b.rank))
         .slice(0, limit);
 
+    const cfg = getCfg(slot.code);
     for (const c of merged) {
-        const entry = c.isForm ? slot.dict?.words?.[c.lemma]?.[0] : slot.dict?.words?.[c.word]?.[0];
-        const meta = c.isForm ? `→ ${c.lemma}` : shortenGloss(entry?.senses?.[0]?.gloss || '', 36);
+        const entry = c.isForm ? pickPrimaryEntry(slot, c.lemma) : pickPrimaryEntry(slot, c.word);
+        const gramGloss = !c.isForm ? cfg.grammarGloss?.[c.word.toLowerCase()]?.gloss : '';
+        const meta = c.isForm ? `→ ${c.lemma}` : (gramGloss || shortenGloss(entry?.senses?.[0]?.gloss || '', 36));
         results.push({
             word: c.word,
             meta,
             lang: slot.code,
-            badge: getCfg(slot.code).short,
+            badge: cfg.short,
             mode: 'target',
             rank: c.rank,
             isExact: c.isExact,
@@ -2822,6 +2892,7 @@ function updateSuggestions(slot, query) {
 
     currentSuggestions = items;
     selectedIdx = -1;
+    suggestionsEl.hidden = false;
     suggestionsEl.innerHTML = items
         .map((it, idx) =>
             `<div class="suggestion-item" id="sugg-opt-${idx}" role="option" aria-selected="false" data-sugg-idx="${idx}"><span class="sugg-word" lang="${it.lang}">${escapeHtml(it.word)}</span><span class="sugg-meta">${escapeHtml(it.meta)}</span><span class="sugg-badge">${escapeHtml(it.badge)}</span></div>`

@@ -34,13 +34,13 @@
         <h1 class="wordmark-heading"><button type="button" id="brand" class="wordmark">instantdict</button></h1>
         <div class="search-box">
             <input type="search" id="search" enterkeyhint="search"
-                placeholder="search french or english, or paste a sentence…"
+                placeholder="search french, english, or a sentence…"
                 autocomplete="off" spellcheck="false" autofocus role="combobox"
                 aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions" aria-label="search dictionary">
             <button type="button" class="clear-btn" id="clearBtn" aria-label="clear search" hidden>&times;</button>
             <button type="button" class="mode-btn" id="langToggle" aria-label="search direction">auto <span aria-hidden="true">▾</span></button>
-            <div class="suggestions" id="suggestions" role="listbox" aria-label="search suggestions"></div>
         </div>
+        <div class="suggestions" id="suggestions" role="listbox" aria-label="search suggestions" hidden></div>
         <div class="starter-row" id="starterRow" role="group" aria-label="Example searches"></div>
         <div class="recent-bar" id="recentBar" role="group" aria-label="Recent searches"></div>
         <div class="status" id="status" role="status" aria-live="polite"></div>

@@ -358,7 +358,8 @@ async function run() {
             assert(afterTab.mode === 'auto', `Tab should NOT cycle search mode: ${JSON.stringify(afterTab)}`);
             assert(afterTab.hist === histBefore, `Tab should NOT push history`);
 
-            // Focus search, type "pa", verify combobox ARIA + Tab / Shift+Tab / Arrow / Ctrl+N cycling with live preview!
+            // Focus search, type "pa", verify combobox ARIA + Tab / Shift+Tab / Arrow / Ctrl+N cycling with UNOBSTRUCTED live preview!
+            const recentsBefore = await cdp.eval(`JSON.parse(localStorage.getItem('instantdict_recent_v4') || '{"fr":[]}').fr?.length || 0`);
             await cdp.eval(`document.getElementById('search').focus()`);
             await cdp.send('Input.insertText', { text: 'pa' });
             await new Promise((r) => setTimeout(r, 200));
@@ -366,6 +367,11 @@ async function run() {
             const combo = await cdp.eval(`(() => {
                 const s = document.getElementById('search');
                 const opts = Array.from(document.querySelectorAll('#suggestions [role="option"]'));
+                const suggRect = document.getElementById('suggestions').getBoundingClientRect();
+                const headRect = document.querySelector('#result .headword')?.getBoundingClientRect();
+                const firstMeta = document.querySelector('#result .meta-line')?.textContent || '';
+                const pasSuggMeta = opts.find(o => o.querySelector('.sugg-word')?.textContent === 'pas')?.querySelector('.sugg-meta')?.textContent;
+                const parSuggMeta = opts.find(o => o.querySelector('.sugg-word')?.textContent === 'par')?.querySelector('.sugg-meta')?.textContent;
                 return {
                     activeId: document.activeElement?.id,
                     expanded: s.getAttribute('aria-expanded'),
@@ -375,13 +381,20 @@ async function run() {
                     firstWord: opts[0]?.querySelector('.sugg-word')?.textContent,
                     firstSelected: opts[0]?.getAttribute('aria-selected'),
                     previewHead: document.querySelector('#result .headword')?.textContent,
+                    firstMeta,
+                    pasSuggMeta,
+                    parSuggMeta,
+                    suggBottom: suggRect.bottom,
+                    headTop: headRect?.top ?? 0,
                 };
             })()`);
             assert(combo.activeId === 'search' && combo.expanded === 'true' && combo.optCount >= 3, `Combobox should stay open on Tab: ${JSON.stringify(combo)}`);
             assert(combo.activeDesc === 'sugg-opt-0' && combo.firstId === 'sugg-opt-0' && combo.firstSelected === 'true', `Missing combobox ARIA: ${JSON.stringify(combo)}`);
-            assert(combo.firstWord === 'pas' && combo.previewHead === 'pas', `Tab should live-preview first suggestion (pas): ${JSON.stringify(combo)}`);
+            assert(combo.firstWord === 'pas' && combo.previewHead === 'pas' && combo.firstMeta.includes('adv.'), `Tab should live-preview pas (adv. first!): ${JSON.stringify(combo)}`);
+            assert(combo.pasSuggMeta?.includes('not') && combo.parSuggMeta && combo.parSuggMeta !== 'par', `Suggestion glosses wrong for pas/par: ${JSON.stringify(combo)}`);
+            assert(combo.suggBottom <= combo.headTop + 1, `Autocomplete dropdown overlapped live-previewed headword! ${JSON.stringify(combo)}`);
 
-            // Second Tab advances to sugg-opt-1 and updates live preview; Shift+Tab returns to sugg-opt-0
+            // Second Tab advances to sugg-opt-1 and updates live preview; Shift+Tab returns to sugg-opt-0; preview must NOT pollute recents!
             await cdp.keyPress('Tab', 'Tab', 9);
             const afterTab2 = await cdp.eval(`({
                 activeDesc: document.getElementById('search').getAttribute('aria-activedescendant'),
@@ -393,8 +406,10 @@ async function run() {
             const afterShiftTab = await cdp.eval(`({
                 activeDesc: document.getElementById('search').getAttribute('aria-activedescendant'),
                 previewHead: document.querySelector('#result .headword')?.textContent,
+                recentsAfter: JSON.parse(localStorage.getItem('instantdict_recent_v4') || '{"fr":[]}').fr?.length || 0,
             })`);
             assert(afterShiftTab.activeDesc === 'sugg-opt-0' && afterShiftTab.previewHead === 'pas', `Shift+Tab should cycle back to pas: ${JSON.stringify(afterShiftTab)}`);
+            assert(afterShiftTab.recentsAfter === recentsBefore, `Tab live-preview must NOT pollute recents: ${recentsBefore} -> ${afterShiftTab.recentsAfter}`);
 
             // Ctrl+N / Ctrl+P also cycle suggestions
             await cdp.keyPress('n', 'KeyN', 78, 2); // modifiers=2 is Control
@@ -519,13 +534,14 @@ async function run() {
                     hoverInsp,
                     leaveInsp,
                     hasIrregClass: vaisCell.classList.contains('form--irregular'),
+                    imperVaIrreg: table.querySelector('.conj-cell[data-conj-key="imper:1"]')?.classList.contains('form--irregular'),
                 };
             })()`);
             assert(aller.sensesAboveConj, 'Definitions MUST render above conjugation table');
             assert(aller.tbodyCount === 2 && aller.pcompColspan === '2', `Expected unified 6-col table with Passé composé colspan=2: ${JSON.stringify(aller)}`);
             assert(aller.tabZeroCells === 1 && aller.tabZeroKey === 'pres:0', `Expected roving tabindex on pres:0, got ${JSON.stringify(aller)}`);
             assert(aller.initSelected === 0 && aller.initInsp.includes('hover or click a form to inspect'), `Should NOT select a conjugation by default: ${JSON.stringify(aller)}`);
-            assert(aller.hasIrregClass && aller.hoverInsp.includes('je vais') && aller.hoverInsp.includes('/vɛ/') && aller.hoverInsp.includes('irregular present stem'), `Hover inspector content wrong: ${aller.hoverInsp}`);
+            assert(aller.hasIrregClass && aller.imperVaIrreg && aller.hoverInsp.includes('je vais') && aller.hoverInsp.includes('/vɛ/') && aller.hoverInsp.includes('irregular present stem'), `Hover inspector / irregular check wrong: ${JSON.stringify(aller)}`);
             assert(aller.leaveInsp.includes('hover or click a form to inspect'), `Mouseleave without selection should restore idle hint: ${aller.leaveInsp}`);
             if (SCREENSHOTS_DIR) {
                 await cdp.eval(`document.querySelector('.conj-region').scrollIntoView({ block: 'end' })`);
@@ -645,12 +661,21 @@ async function run() {
                 const inf = hoverText('[data-conj-key="meta:inf"]');
                 const ger = hoverText('[data-conj-key="meta:presp"]');
                 const pp = hoverText('[data-conj-key="meta:pastp"]');
+                const inspH = (sel) => {
+                    region.querySelector(sel).dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+                    return Math.round(region.querySelector('.conj-inspector').getBoundingClientRect().height);
+                };
                 region.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
-                return { inf, ger, pp };
+                const hIdle = Math.round(region.querySelector('.conj-inspector').getBoundingClientRect().height);
+                const hImper = inspH('[data-conj-key="imper:1"]');
+                const hTense = inspH('.conj-th-btn[data-tense-tip="pres"]');
+                region.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+                return { inf, ger, pp, hIdle, hImper, hTense };
             })()`);
             assert(esCorner.inf.includes('pensar') && esCorner.inf.includes('infinitive'), `ES infinitive hover failed: ${JSON.stringify(esCorner)}`);
             assert(esCorner.ger.includes('pensando') && esCorner.ger.includes('gerund'), `ES gerund hover failed: ${JSON.stringify(esCorner)}`);
             assert(esCorner.pp.includes('pensado') && esCorner.pp.includes('past participle'), `ES past participle hover failed: ${JSON.stringify(esCorner)}`);
+            assert(Math.abs(esCorner.hImper - esCorner.hIdle) <= 2 && Math.abs(esCorner.hTense - esCorner.hIdle) <= 2, `Inspector height jumped across states: ${JSON.stringify(esCorner)}`);
             if (SCREENSHOTS_DIR) {
                 await cdp.eval(`document.querySelector('.conj-region').scrollIntoView({ block: 'end' })`);
                 await cdp.screenshot(path.join(SCREENSHOTS_DIR, '05-es-conjugation-pienso-dark.png'));
@@ -804,11 +829,12 @@ async function run() {
                 const selectH = document.querySelector('.conj-tense-select').getBoundingClientRect().height;
                 const lastRowBottom = document.querySelector('.conj-mobile-table tr:last-child').getBoundingClientRect().bottom;
                 const inspTop = document.querySelector('.conj-inspector').getBoundingClientRect().top;
+                const searchBoxW = document.querySelector('.search-box').getBoundingClientRect().width;
                 const overflow = document.documentElement.scrollWidth - window.innerWidth;
-                return { desktopDisplay, mobileDisplay, rows, selectH, lastRowBottom, inspTop, overflow };
+                return { desktopDisplay, mobileDisplay, rows, selectH, lastRowBottom, inspTop, searchBoxW, overflow };
             })()`);
             assert(mob.desktopDisplay === 'none' && mob.mobileDisplay === 'block' && mob.rows === 6, `Mobile single-tense view broken: ${JSON.stringify(mob)}`);
-            assert(mob.selectH >= 44 && mob.overflow <= 1, `Mobile target size / overflow failed: ${JSON.stringify(mob)}`);
+            assert(mob.selectH >= 44 && mob.searchBoxW >= 340 && mob.overflow <= 1, `Mobile target size / full-width search / overflow failed: ${JSON.stringify(mob)}`);
             assert(mob.inspTop >= mob.lastRowBottom - 1, `Mobile Inspector Strip overlapped row 6: ${JSON.stringify(mob)}`);
             if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '08-mobile-es-conjugation-light.png'));
 
