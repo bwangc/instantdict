@@ -109,9 +109,10 @@ function startStaticServer() {
 }
 
 function launchChrome(chromePath, userDataDir, initialUrl) {
-    const isHeadlessShell = path.basename(chromePath).includes('headless-shell');
+    const isHeadlessShell = path.basename(chromePath).includes('headless-shell') || path.basename(chromePath).includes('headless_shell');
     const chromeArgs = [
         ...(isHeadlessShell ? [] : ['--headless=new']),
+        ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-setuid-sandbox'] : []),
         '--remote-debugging-pipe',
         `--user-data-dir=${userDataDir}`,
         '--enable-automation',
@@ -171,6 +172,13 @@ class CDPClient {
             }
             this.pending.clear();
         });
+        this.pipeRead.on('error', (err) => {
+            for (const [, { reject, method }] of this.pending) {
+                reject(new Error(`CDP pipe read error during ${method}: ${err.message}`));
+            }
+            this.pending.clear();
+        });
+        this.pipeWrite.on('error', () => {});
     }
 
     send(method, params = {}, timeoutMs = 15000, useBrowser = false) {
@@ -260,6 +268,7 @@ async function run() {
 
     try {
         console.log(`Starting local server at ${baseUrl}`);
+        console.log(`Launching Chromium: ${chromePath}`);
         const launched = launchChrome(chromePath, userDataDir, baseUrl);
         launchedRef = launched;
         chromeProc = launched.proc;
