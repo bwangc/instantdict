@@ -358,24 +358,49 @@ async function run() {
             assert(afterTab.mode === 'auto', `Tab should NOT cycle search mode: ${JSON.stringify(afterTab)}`);
             assert(afterTab.hist === histBefore, `Tab should NOT push history`);
 
-            // Focus search, type "pa", verify combobox ARIA + suggestions don't vanish mid-word
+            // Focus search, type "pa", verify combobox ARIA + Tab / Shift+Tab / Arrow / Ctrl+N cycling with live preview!
             await cdp.eval(`document.getElementById('search').focus()`);
             await cdp.send('Input.insertText', { text: 'pa' });
             await new Promise((r) => setTimeout(r, 200));
-            await cdp.keyPress('ArrowDown', 'ArrowDown', 40);
+            await cdp.keyPress('Tab', 'Tab', 9);
             const combo = await cdp.eval(`(() => {
                 const s = document.getElementById('search');
                 const opts = Array.from(document.querySelectorAll('#suggestions [role="option"]'));
                 return {
+                    activeId: document.activeElement?.id,
                     expanded: s.getAttribute('aria-expanded'),
                     activeDesc: s.getAttribute('aria-activedescendant'),
                     optCount: opts.length,
                     firstId: opts[0]?.id,
+                    firstWord: opts[0]?.querySelector('.sugg-word')?.textContent,
                     firstSelected: opts[0]?.getAttribute('aria-selected'),
+                    previewHead: document.querySelector('#result .headword')?.textContent,
                 };
             })()`);
-            assert(combo.expanded === 'true' && combo.optCount >= 3, `Combobox should stay open on prefix "pa": ${JSON.stringify(combo)}`);
+            assert(combo.activeId === 'search' && combo.expanded === 'true' && combo.optCount >= 3, `Combobox should stay open on Tab: ${JSON.stringify(combo)}`);
             assert(combo.activeDesc === 'sugg-opt-0' && combo.firstId === 'sugg-opt-0' && combo.firstSelected === 'true', `Missing combobox ARIA: ${JSON.stringify(combo)}`);
+            assert(combo.firstWord === 'pas' && combo.previewHead === 'pas', `Tab should live-preview first suggestion (pas): ${JSON.stringify(combo)}`);
+
+            // Second Tab advances to sugg-opt-1 and updates live preview; Shift+Tab returns to sugg-opt-0
+            await cdp.keyPress('Tab', 'Tab', 9);
+            const afterTab2 = await cdp.eval(`({
+                activeDesc: document.getElementById('search').getAttribute('aria-activedescendant'),
+                secondWord: document.getElementById('sugg-opt-1')?.querySelector('.sugg-word')?.textContent,
+                previewHead: document.querySelector('#result .headword')?.textContent,
+            })`);
+            assert(afterTab2.activeDesc === 'sugg-opt-1' && afterTab2.previewHead && afterTab2.previewHead !== 'pas', `Second Tab should advance & live-preview: ${JSON.stringify(afterTab2)}`);
+            await cdp.keyPress('Tab', 'Tab', 9, 8); // modifiers=8 is Shift
+            const afterShiftTab = await cdp.eval(`({
+                activeDesc: document.getElementById('search').getAttribute('aria-activedescendant'),
+                previewHead: document.querySelector('#result .headword')?.textContent,
+            })`);
+            assert(afterShiftTab.activeDesc === 'sugg-opt-0' && afterShiftTab.previewHead === 'pas', `Shift+Tab should cycle back to pas: ${JSON.stringify(afterShiftTab)}`);
+
+            // Ctrl+N / Ctrl+P also cycle suggestions
+            await cdp.keyPress('n', 'KeyN', 78, 2); // modifiers=2 is Control
+            assert(await cdp.eval(`document.getElementById('search').getAttribute('aria-activedescendant')`) === 'sugg-opt-1', 'Ctrl+N did not advance suggestion');
+            await cdp.keyPress('p', 'KeyP', 80, 2);
+            assert(await cdp.eval(`document.getElementById('search').getAttribute('aria-activedescendant')`) === 'sugg-opt-0', 'Ctrl+P did not step back suggestion');
 
             // Frequency-ordered FR autocomplete: "pa" -> pas/parler/par (not pacte/pacha), "al" -> aller/alors
             const paWords = await cdp.eval(`Array.from(document.querySelectorAll('#suggestions .sugg-word')).map(el => el.textContent)`);

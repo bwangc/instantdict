@@ -2847,6 +2847,27 @@ function setSelectedSuggestion(idx) {
     }
 }
 
+function previewSuggestion(idx) {
+    const item = currentSuggestions[idx];
+    if (!item) return;
+    const slot = getSlot(activeLang);
+    if (item.mode === 'en') doEnSearch(slot, item.word, { pushHistory: false });
+    else doTargetSearch(slot, item.word, { pushHistory: false });
+}
+
+function stepSuggestion(delta) {
+    if (!currentSuggestions.length) return;
+    clearTimeout(debounceTimer);
+    let nextIdx;
+    if (selectedIdx < 0) {
+        nextIdx = delta > 0 ? 0 : currentSuggestions.length - 1;
+    } else {
+        nextIdx = (selectedIdx + delta + currentSuggestions.length) % currentSuggestions.length;
+    }
+    setSelectedSuggestion(nextIdx);
+    previewSuggestion(nextIdx);
+}
+
 function commitSuggestion(idx) {
     const item = currentSuggestions[idx];
     if (!item) return;
@@ -3275,18 +3296,38 @@ searchInput.addEventListener('input', () => {
     }, 120);
 });
 
-// P0 fix: Tab is NEVER hijacked in #search! Mode cycling uses Alt+M (handled once at document level) or the mode button.
+// When suggestions are open, Tab / Shift+Tab / Arrows / Ctrl+N / Ctrl+P cycle and live-preview results.
+// When closed (e.g. empty search or after Esc/Enter), Tab moves focus normally (never a focus trap).
 searchInput.addEventListener('keydown', (e) => {
     const hasOpen = currentSuggestions.length > 0 && searchInput.getAttribute('aria-expanded') === 'true';
-    if (e.key === 'ArrowDown' && hasOpen) {
+    const isNext = (e.key === 'ArrowDown' && !e.altKey && !e.ctrlKey && !e.metaKey)
+        || (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey)
+        || (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'n' || e.key === 'N'));
+    const isPrev = (e.key === 'ArrowUp' && !e.altKey && !e.ctrlKey && !e.metaKey)
+        || (e.key === 'Tab' && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey)
+        || (e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'p' || e.key === 'P'));
+
+    if (hasOpen && isNext) {
         e.preventDefault();
-        setSelectedSuggestion((selectedIdx + 1) % currentSuggestions.length);
+        stepSuggestion(1);
         return;
     }
-    if (e.key === 'ArrowUp' && hasOpen) {
+    if (hasOpen && isPrev) {
         e.preventDefault();
-        setSelectedSuggestion(selectedIdx <= 0 ? currentSuggestions.length - 1 : selectedIdx - 1);
+        stepSuggestion(-1);
         return;
+    }
+    if (!hasOpen && e.key === 'ArrowDown' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        const q = searchInput.value.trim();
+        const slot = getSlot(activeLang);
+        if (q && !q.includes(' ') && (slot.stage === 'stage1' || slot.stage === 'loading2' || slot.stage === 'full')) {
+            updateSuggestions(slot, q);
+            if (currentSuggestions.length) {
+                e.preventDefault();
+                stepSuggestion(1);
+                return;
+            }
+        }
     }
     if (e.key === 'Enter') {
         clearTimeout(debounceTimer);

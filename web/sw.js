@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'instantdict-shell-v8';
+const SHELL_CACHE = 'instantdict-shell-v9';
 const DATA_CACHE = 'instantdict-data-v2';
 
 const SHELL_ASSETS = [
