@@ -272,10 +272,15 @@ function createLangSlot(code) {
         formAudio: {},
         wordList: [],
         wordRank: new Map(),       // lowercase key -> explicit entry rank (or fallback order)
+        wordsByFreq: [],           // [{ w, norm, rank }] sorted ascending by rank
         wordNormMap: new Map(),    // normalized -> string | string[]
         formNormMap: new Map(),    // normalized -> string | string[]
+        formKeys: [],              // inflected form keys in lemma-frequency order
+        formNorms: [],             // normalized form keys parallel to formKeys
         sortedWordNorms: [],
         sortedFormNorms: [],
+        enWordsByFreq: [],         // English reverse-index keys in salience/frequency order
+        enRank: new Map(),         // English key -> 1-based salience/frequency rank
         sortedEnWords: [],
         top100Verbs: null,
         coreIrregVerbs: null,
@@ -425,6 +430,20 @@ function binarySearchPrefix(sortedArr, prefix) {
         else hi = mid;
     }
     return lo;
+}
+
+function binarySearchPrefixRange(sortedArr, prefix) {
+    const lo = binarySearchPrefix(sortedArr, prefix);
+    if (!prefix || lo >= sortedArr.length || !sortedArr[lo].startsWith(prefix)) return [lo, lo];
+    const lastCode = prefix.charCodeAt(prefix.length - 1);
+    if (lastCode >= 0xFFFF) return [lo, sortedArr.length];
+    const hiPrefix = prefix.slice(0, -1) + String.fromCharCode(lastCode + 1);
+    const hi = binarySearchPrefix(sortedArr, hiPrefix);
+    return [lo, hi];
+}
+
+function shouldPinExactMatch(normStr, isExact, rank) {
+    return Boolean(isExact && (normStr.length >= 3 || rank <= 2500));
 }
 
 function shortenGloss(gloss, maxLen = 46) {
@@ -683,6 +702,7 @@ function buildSlotIndices(slot, { rebuildEn = false } = {}) {
     slot.top100Verbs = null;
     slot.coreIrregVerbs = null;
 
+    const wordsByFreq = new Array(keys.length);
     for (let i = 0; i < keys.length; i++) {
         const w = keys[i];
         const entries = wordsObj[w];
@@ -695,21 +715,36 @@ function buildSlotIndices(slot, { rebuildEn = false } = {}) {
                 }
             }
         }
-        slot.wordRank.set(w, explicitRank !== null ? explicitRank : (i + 1));
-        addNormEntry(slot.wordNormMap, normalize(w), w);
+        const rank = explicitRank !== null ? explicitRank : (i + 1);
+        const norm = normalize(w);
+        slot.wordRank.set(w, rank);
+        addNormEntry(slot.wordNormMap, norm, w);
+        wordsByFreq[i] = { w, norm, rank };
     }
+    wordsByFreq.sort((a, b) => a.rank - b.rank);
+    slot.wordsByFreq = wordsByFreq;
     slot.sortedWordNorms = Array.from(slot.wordNormMap.keys()).sort();
 
     slot.formNormMap = new Map();
     const formKeys = Object.keys(slot.formIndex || {});
+    slot.formKeys = formKeys;
+    slot.formNorms = new Array(formKeys.length);
     for (let i = 0; i < formKeys.length; i++) {
         const fk = formKeys[i];
-        addNormEntry(slot.formNormMap, normalize(fk), fk);
+        const nf = normalize(fk);
+        slot.formNorms[i] = nf;
+        addNormEntry(slot.formNormMap, nf, fk);
     }
     slot.sortedFormNorms = Array.from(slot.formNormMap.keys()).sort();
 
     if (rebuildEn && slot.enIndex) {
-        slot.sortedEnWords = Object.keys(slot.enIndex).sort();
+        const enKeys = Object.keys(slot.enIndex);
+        slot.enWordsByFreq = enKeys;
+        slot.enRank = new Map();
+        for (let i = 0; i < enKeys.length; i++) {
+            slot.enRank.set(enKeys[i], i + 1);
+        }
+        slot.sortedEnWords = [...enKeys].sort();
     }
 }
 
@@ -2641,40 +2676,61 @@ function gatherTargetSuggestions(slot, query, limit = 6) {
     const results = [];
     const seen = new Set();
 
-    // 1. Prefix headwords (bounded scan via binary search on sortedWordNorms)
-    const startW = binarySearchPrefix(slot.sortedWordNorms, norm);
+    // 1. Prefix headwords ranked by true corpus frequency across ALL matches (hybrid O(log N) / freq-walk)
+    const [wLo, wHi] = binarySearchPrefixRange(slot.sortedWordNorms, norm);
     const wordCands = [];
-    for (let i = startW; i < slot.sortedWordNorms.length && wordCands.length < 40; i++) {
-        const nk = slot.sortedWordNorms[i];
-        if (!nk.startsWith(norm)) break;
-        for (const w of readNormValues(slot.wordNormMap, nk)) {
-            if (seen.has(w)) continue;
-            seen.add(w);
-            const r = slot.wordRank.get(w) ?? 100000;
-            wordCands.push({ word: w, rank: r, isExact: nk === norm, isForm: false });
+    const pushWord = (w, nk) => {
+        if (seen.has(w)) return;
+        seen.add(w);
+        const r = slot.wordRank.get(w) ?? 100000;
+        const isExact = nk === norm;
+        wordCands.push({ word: w, rank: r, isExact, pinExact: shouldPinExactMatch(norm, isExact, r), isForm: false });
+    };
+    if (wHi - wLo <= 300) {
+        for (let i = wLo; i < wHi; i++) {
+            const nk = slot.sortedWordNorms[i];
+            for (const w of readNormValues(slot.wordNormMap, nk)) pushWord(w, nk);
+        }
+    } else {
+        for (const w of readNormValues(slot.wordNormMap, norm)) pushWord(w, norm);
+        const need = limit + 6;
+        for (let i = 0; i < slot.wordsByFreq.length && wordCands.length < need; i++) {
+            const item = slot.wordsByFreq[i];
+            if (item.norm.startsWith(norm)) pushWord(item.w, item.norm);
         }
     }
-    wordCands.sort((a, b) => (a.isExact !== b.isExact ? (a.isExact ? -1 : 1) : a.rank - b.rank));
+    wordCands.sort((a, b) => (a.pinExact !== b.pinExact ? (a.pinExact ? -1 : 1) : a.rank - b.rank));
 
-    // 2. Inflected forms (always reserve room so forms aren't crowded out!)
+    // 2. Inflected forms ranked by lemma frequency across ALL matches (always reserve room so forms aren't crowded out)
+    const [fLo, fHi] = binarySearchPrefixRange(slot.sortedFormNorms, norm);
     const formCands = [];
-    const startF = binarySearchPrefix(slot.sortedFormNorms, norm);
-    for (let i = startF; i < slot.sortedFormNorms.length && formCands.length < 16; i++) {
-        const nk = slot.sortedFormNorms[i];
-        if (!nk.startsWith(norm)) break;
-        for (const fk of readNormValues(slot.formNormMap, nk)) {
-            if (seen.has(fk)) continue;
-            const lem = slot.formIndex[fk]?.[0];
-            if (!lem) continue;
-            seen.add(fk);
-            const r = (slot.wordRank.get(lem) ?? 100000) + 120;
-            formCands.push({ word: fk, lemma: lem, rank: r, isExact: nk === norm, isForm: true });
+    const pushForm = (fk, nk) => {
+        if (seen.has(fk)) return;
+        const lem = slot.formIndex[fk]?.[0];
+        if (!lem) return;
+        seen.add(fk);
+        const baseRank = slot.wordRank.get(lem) ?? 100000;
+        const r = baseRank + 120;
+        const isExact = nk === norm;
+        formCands.push({ word: fk, lemma: lem, rank: r, isExact, pinExact: shouldPinExactMatch(norm, isExact, baseRank), isForm: true });
+    };
+    if (fHi - fLo <= 300) {
+        for (let i = fLo; i < fHi; i++) {
+            const nk = slot.sortedFormNorms[i];
+            for (const fk of readNormValues(slot.formNormMap, nk)) pushForm(fk, nk);
+        }
+    } else {
+        for (const fk of readNormValues(slot.formNormMap, norm)) pushForm(fk, norm);
+        const need = 8;
+        for (let i = 0; i < slot.formNorms.length && formCands.length < need; i++) {
+            const nf = slot.formNorms[i];
+            if (nf.startsWith(norm)) pushForm(slot.formKeys[i], nf);
         }
     }
-    formCands.sort((a, b) => (a.isExact !== b.isExact ? (a.isExact ? -1 : 1) : a.rank - b.rank));
+    formCands.sort((a, b) => (a.pinExact !== b.pinExact ? (a.pinExact ? -1 : 1) : a.rank - b.rank));
 
     const merged = [...wordCands.slice(0, limit), ...formCands.slice(0, 3)]
-        .sort((a, b) => (a.isExact !== b.isExact ? (a.isExact ? -1 : 1) : a.rank - b.rank))
+        .sort((a, b) => (a.pinExact !== b.pinExact ? (a.pinExact ? -1 : 1) : a.rank - b.rank))
         .slice(0, limit);
 
     for (const c of merged) {
@@ -2688,6 +2744,7 @@ function gatherTargetSuggestions(slot, query, limit = 6) {
             mode: 'target',
             rank: c.rank,
             isExact: c.isExact,
+            pinExact: c.pinExact,
         });
     }
     return results;
@@ -2696,14 +2753,16 @@ function gatherTargetSuggestions(slot, query, limit = 6) {
 function gatherEnSuggestions(slot, query, limit = 5) {
     const low = query.toLowerCase().trim();
     if (!low || !/^[a-z][a-z'\-\s]*$/i.test(low)) return [];
-    const start = binarySearchPrefix(slot.sortedEnWords, low);
+    const [eLo, eHi] = binarySearchPrefixRange(slot.sortedEnWords, low);
     const cands = [];
-    for (let i = start; i < slot.sortedEnWords.length && cands.length < 40; i++) {
-        const ew = slot.sortedEnWords[i];
-        if (!ew.startsWith(low)) break;
+    const seen = new Set();
+    const pushEn = (ew) => {
+        if (seen.has(ew)) return;
         const targets = slot.enIndex[ew];
-        if (!targets?.length) continue;
-        const r = slot.wordRank.get(targets[0]) ?? 100000;
+        if (!targets?.length) return;
+        seen.add(ew);
+        const r = slot.enRank.get(ew) ?? 100000;
+        const isExact = ew === low;
         cands.push({
             word: ew,
             meta: `→ ${targets.slice(0, 2).join(', ')}`,
@@ -2711,10 +2770,21 @@ function gatherEnSuggestions(slot, query, limit = 5) {
             badge: 'en',
             mode: 'en',
             rank: r,
-            isExact: ew === low,
+            isExact,
+            pinExact: shouldPinExactMatch(low, isExact, r),
         });
+    };
+    if (eHi - eLo <= 300) {
+        for (let i = eLo; i < eHi; i++) pushEn(slot.sortedEnWords[i]);
+    } else {
+        if (slot.enIndex[low]) pushEn(low);
+        const need = limit + 6;
+        for (let i = 0; i < slot.enWordsByFreq.length && cands.length < need; i++) {
+            const ew = slot.enWordsByFreq[i];
+            if (ew.startsWith(low)) pushEn(ew);
+        }
     }
-    cands.sort((a, b) => (a.isExact !== b.isExact ? (a.isExact ? -1 : 1) : a.rank - b.rank));
+    cands.sort((a, b) => (a.pinExact !== b.pinExact ? (a.pinExact ? -1 : 1) : a.rank - b.rank));
     return cands.slice(0, limit);
 }
 
@@ -2731,7 +2801,7 @@ function updateSuggestions(slot, query) {
     } else if (langMode === 'en') {
         items = gatherEnSuggestions(slot, q, 8);
     } else {
-        const tItems = gatherTargetSuggestions(slot, q, 5);
+        const tItems = gatherTargetSuggestions(slot, q, 6);
         const eItems = gatherEnSuggestions(slot, q, 4);
         // P1 fix: dedupe by (word, mode) so same-spelled bilingual words (pain, red, chat) keep BOTH options!
         const seenKey = new Set();
@@ -2741,7 +2811,7 @@ function updateSuggestions(slot, query) {
             seenKey.add(dk);
             items.push(it);
         }
-        items.sort((a, b) => (a.isExact !== b.isExact ? (a.isExact ? -1 : 1) : a.rank - b.rank));
+        items.sort((a, b) => (a.pinExact !== b.pinExact ? (a.pinExact ? -1 : 1) : a.rank - b.rank));
         items = items.slice(0, 8);
     }
 

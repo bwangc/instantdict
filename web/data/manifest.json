@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "fr": {
-    "version": "d1efa62a",
+    "version": "8c041d7f",
     "data_version": "ea3d788b",
     "files": {
       "dict": {
@@ -31,13 +31,13 @@
       },
       "reverse": {
         "path": "data/en-fr.json.gz",
-        "hash": "db32541d",
-        "bytes": 904164
+        "hash": "9fdcbce4",
+        "bytes": 920276
       }
     }
   },
   "es": {
-    "version": "36ec1c48",
+    "version": "a1ec0ddb",
     "data_version": "f601ad2a",
     "files": {
       "dict": {
@@ -67,8 +67,8 @@
       },
       "reverse": {
         "path": "data/en-es.json.gz",
-        "hash": "9053f3c7",
-        "bytes": 1002377
+        "hash": "83bc9208",
+        "bytes": 1020301
       }
     }
   }

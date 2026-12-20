@@ -171,48 +171,33 @@ svg { flex-shrink: 0; }
     color: var(--accent);
 }
 
-/* Keep the home input centered at 39% of the viewport, independent of recent searches. */
+/* Start directly in the top search bar layout for zero jump on search. */
 .search-container {
-    --brand-size: clamp(2.875rem, 8vw, 4.125rem);
-    --field-height: 56px;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    align-items: center;
-    width: 100%;
-    max-width: 640px;
-    margin-inline: auto;
-    margin-top: max(16px, calc(39svh - 64px - var(--brand-size) * 1.1 - 24px - var(--field-height) / 2));
-    transition: margin-top 220ms var(--ease), max-width 220ms var(--ease);
-}
-
-.wordmark-heading {
-    margin-bottom: 24px;
-    font: 400 var(--brand-size)/1.1 var(--serif);
-    letter-spacing: -.04em;
-    text-align: center;
-    transition: font-size 220ms var(--ease);
-}
-
-.wordmark { display: block; margin-inline: auto; }
-.wordmark:hover { color: var(--accent); }
-
-.search-container.has-results {
     --field-height: 46px;
+    display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-rows: 64px;
+    align-items: center;
     column-gap: clamp(12px, 3vw, 24px);
+    width: 100%;
     max-width: 720px;
+    margin-inline: auto;
     margin-top: 0;
 }
 
-.has-results .wordmark-heading {
+.wordmark-heading {
     margin: 0;
-    font-size: 1.5625rem;
+    font: 400 1.5625rem/1.1 var(--serif);
+    letter-spacing: -.04em;
+    text-align: left;
 }
+
+.wordmark { display: block; }
+.wordmark:hover { color: var(--accent); }
 
 /* Only share the tools row when both outer margins can accommodate the tools. */
 @media (min-width: 80rem) {
-    .search-container.has-results { margin-top: -64px; }
+    .search-container { margin-top: -64px; }
 }
 
 .search-box {
@@ -237,11 +222,9 @@ svg { flex-shrink: 0; }
     border: 0;
     border-radius: inherit;
     background: none;
-    font-size: 1.0625rem;
+    font-size: 1rem;
     text-overflow: ellipsis;
 }
-
-.has-results #search { font-size: 1rem; }
 
 /* Focus surrounds the entire search field, including its two inset controls. */
 #search:focus-visible { outline: none; }
@@ -276,10 +259,11 @@ svg { flex-shrink: 0; }
 .mode-btn span { color: var(--muted); }
 
 .starter-row, .recent-bar {
+    grid-column: 1 / -1;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-start;
     gap: 0 12px;
     margin-top: 8px;
     color: var(--muted);
@@ -297,7 +281,7 @@ svg { flex-shrink: 0; }
 .status {
     grid-column: 1 / -1;
     color: var(--muted);
-    text-align: center;
+    text-align: left;
     font-size: .875rem;
 }
 
@@ -1199,10 +1183,9 @@ dialog::backdrop { background: var(--scrim); }
     .utility-bar { gap: 0; }
     .util-btn { padding-inline: 6px; }
     .mode-btn { padding-inline: 6px; gap: 4px; font-size: .8125rem; }
-    #search { padding-inline: 12px 4px; font-size: 1rem; }
+    #search { padding-inline: 8px 4px; font-size: 1rem; }
     .search-box { padding-right: 2px; }
-    .has-results #search { padding-left: 8px; }
-    .has-results .suggestions {
+    .suggestions {
         left: auto;
         width: calc(100vw - 2 * var(--gutter));
     }
@@ -1275,9 +1258,8 @@ dialog::backdrop { background: var(--scrim); }
 }
 
 @media (width < 375px) {
-    .wordmark-heading { transition: none; }
-    .search-container.has-results { column-gap: 8px; }
-    .has-results .mode-btn { padding-inline: 3px; }
+    .search-container { column-gap: 8px; }
+    .mode-btn { padding-inline: 3px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

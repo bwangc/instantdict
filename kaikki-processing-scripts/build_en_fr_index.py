@@ -314,6 +314,10 @@ def main(lang_code='fr'):
 
     print("Building reverse index...")
     en_to_target = defaultdict(list)
+    en_direct_salience = defaultdict(float)
+    en_occ_count = defaultdict(int)
+    salience_skip_tags = VULGAR_TAGS | {'slang', 'colloquial', 'informal', 'archaic', 'dated', 'obsolete'}
+    single_en_word_re = re.compile(r"^[a-z][a-z'\-]{0,24}$")
 
     phrasal_particles_set = {
         'oneself', 'yourself', 'himself', 'herself', 'itself', 'ourselves', 'themselves',
@@ -378,6 +382,22 @@ def main(lang_code='fr'):
                 gloss_no_parens = parens_re.sub('', gloss)
                 paren_match = bool(special_paren_re.search(gloss_folded_lower))
                 first_segment = seg_split_re.split(parens_space_re.sub('', gloss_folded_lower), 1)[0].strip()
+
+                # Accumulate English headword salience from clean direct 1-word glosses
+                if pos != 'name' and word_count <= 3 and not (sense_tags_set & salience_skip_tags):
+                    tw_rank = freq_ranks.get(target_word, 50000)
+                    pos_w = 0.25 if (target_word in dominant_pos and pos != dominant_pos[target_word]) else 1.0
+                    clean_for_sal = parens_space_re.sub('', gloss_folded_lower).strip()
+                    seen_sal = set()
+                    for seg in seg_split_re.split(clean_for_sal):
+                        seg = seg.strip()
+                        if seg.startswith('to '):
+                            seg = seg[3:].strip()
+                        if seg not in seen_sal and single_en_word_re.match(seg):
+                            seen_sal.add(seg)
+                            en_direct_salience[seg] += pos_w / (tw_rank + 40.0 + sense_idx * 300.0)
+                for ew_occ in en_words:
+                    en_occ_count[ew_occ] += 1
                 segment_words = first_segment.split()
                 if len(segment_words) >= 3 and segment_words[0] == 'to':
                     segment_words = segment_words[1:]
@@ -434,7 +454,14 @@ def main(lang_code='fr'):
                         and segment_words[0] == en_word
                         and segment_words[1] not in elaboration_words
                     )
-                    if is_compound_modifier:
+                    # Multi-word "X of Y" idioms (e.g. "house of cards" -> château de cartes) are not direct headwords for X
+                    is_multiword_of_idiom = (
+                        word_count >= 2
+                        and len(segment_words) >= 3
+                        and segment_words[0] == en_word
+                        and segment_words[1] == 'of'
+                    )
+                    if is_compound_modifier or is_multiword_of_idiom:
                         is_start_match = False
                         if word_count >= 3 and not is_alt_match:
                             continue
@@ -525,7 +552,8 @@ def main(lang_code='fr'):
                         en_to_target[index_word].append((target_word, score))
 
     print("Sorting and deduplicating...")
-    final_index = {}
+    unsorted_entries = {}
+    en_top_score = {}
     for en_word, target_list in en_to_target.items():
         if len(en_word) > 30:
             continue
@@ -543,7 +571,15 @@ def main(lang_code='fr'):
 
         sorted_targets = sorted(best_scores.items(), key=lambda x: (-x[1], x[0]))[:10]
         if sorted_targets:
-            final_index[en_word] = [tw for tw, _ in sorted_targets]
+            unsorted_entries[en_word] = [tw for tw, _ in sorted_targets]
+            en_top_score[en_word] = sorted_targets[0][1]
+
+    # Order JSON keys by English headword salience/frequency so client autocomplete ranks common words first (0 extra bytes!)
+    sorted_en_keys = sorted(
+        unsorted_entries.keys(),
+        key=lambda w: (-round(en_direct_salience.get(w, 0.0), 8), -en_occ_count.get(w, 0), -en_top_score.get(w, 0), w),
+    )
+    final_index = {w: unsorted_entries[w] for w in sorted_en_keys}
 
     print(f"Index has {len(final_index)} English words")
 

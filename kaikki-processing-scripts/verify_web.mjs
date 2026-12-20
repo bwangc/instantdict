@@ -326,6 +326,8 @@ async function run() {
                     starters: document.querySelectorAll('#starterRow button').length,
                     bg: getComputedStyle(document.body).backgroundColor,
                     hasLiveOnMain: document.getElementById('result').hasAttribute('aria-live'),
+                    searchTop: document.querySelector('.search-box').getBoundingClientRect().top,
+                    brandTop: document.getElementById('brand').getBoundingClientRect().top,
                 };
             })()`);
             assert(boot.title === 'instantdict', `Bad title: ${boot.title}`);
@@ -334,6 +336,7 @@ async function run() {
             assert(boot.starters === 3, `Expected 3 starter examples, got ${boot.starters}`);
             assert(!boot.hasLiveOnMain, '<main id="result"> must NOT have aria-live="polite"');
             assert(boot.bg === 'rgb(250, 249, 246)', `Expected warm paper light bg, got ${boot.bg}`);
+            assert(boot.searchTop < 80 && boot.brandTop < 80, `Homepage should start in top searching layout: ${JSON.stringify(boot)}`);
             const swCount = await cdp.eval(`navigator.serviceWorker ? navigator.serviceWorker.getRegistrations().then(r => r.length) : 0`);
             assert(swCount >= 1, `Expected Service Worker registered, got ${swCount}`);
             if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '01-home-light.png'));
@@ -374,6 +377,22 @@ async function run() {
             assert(combo.expanded === 'true' && combo.optCount >= 3, `Combobox should stay open on prefix "pa": ${JSON.stringify(combo)}`);
             assert(combo.activeDesc === 'sugg-opt-0' && combo.firstId === 'sugg-opt-0' && combo.firstSelected === 'true', `Missing combobox ARIA: ${JSON.stringify(combo)}`);
 
+            // Frequency-ordered FR autocomplete: "pa" -> pas/parler/par (not pacte/pacha), "al" -> aller/alors
+            const paWords = await cdp.eval(`Array.from(document.querySelectorAll('#suggestions .sugg-word')).map(el => el.textContent)`);
+            assert(paWords.includes('pas') && paWords.includes('parler') && paWords.includes('par'), `FR "pa" suggestions must be frequency-ordered, got ${JSON.stringify(paWords)}`);
+            await cdp.eval(`(() => { const s = document.getElementById('search'); s.value = 'al'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+            await new Promise((r) => setTimeout(r, 180));
+            const alWords = await cdp.eval(`Array.from(document.querySelectorAll('#suggestions .sugg-word')).map(el => el.textContent)`);
+            assert(alWords.indexOf('aller') >= 0 && alWords.indexOf('aller') <= 1 && alWords.includes('alors') && !alWords.includes('alain'), `FR "al" suggestions must lead with aller/alors, got ${JSON.stringify(alWords)}`);
+
+            // Frequency-ordered EN autocomplete: "p" -> people/place/power (not pluperfect/packsaddle)
+            await cdp.eval(`window.__instantdict.setLangMode('en', { persist: false })`);
+            await cdp.eval(`(() => { const s = document.getElementById('search'); s.value = 'p'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+            await new Promise((r) => setTimeout(r, 180));
+            const enPWords = await cdp.eval(`Array.from(document.querySelectorAll('#suggestions .sugg-word')).map(el => el.textContent)`);
+            assert(enPWords.includes('people') && enPWords.includes('place') && !enPWords.includes('pluperfect'), `EN "p" suggestions must be frequency-ordered, got ${JSON.stringify(enPWords)}`);
+            await cdp.eval(`window.__instantdict.setLangMode('auto', { persist: false })`);
+
             // Bilingual "pain" keeps BOTH FR and EN suggestions in Auto mode
             await cdp.eval(`(() => { const s = document.getElementById('search'); s.value = 'pain'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
             await new Promise((r) => setTimeout(r, 180));
@@ -388,7 +407,11 @@ async function run() {
 
         // 3. Editorial entry (cœur, Cœur proper-noun rank, epicene élève, restored words, audio popover, reverse search)
         await check('Editorial entry (cœur/Cœur, élève mf, audio popover, restored FR & EN→FR)', async () => {
+            await cdp.eval(`window.__instantdict.runQuery('', { pushHistory: false, showSuggestions: false })`);
+            const homeSearchTop = await cdp.eval(`document.querySelector('.search-box').getBoundingClientRect().top`);
             await searchNow('cœur');
+            const resultSearchTop = await cdp.eval(`document.querySelector('.search-box').getBoundingClientRect().top`);
+            assert(Math.abs(homeSearchTop - resultSearchTop) <= 0.5, `Search bar jumped from y=${homeSearchTop} to y=${resultSearchTop}`);
             const coeur = await cdp.eval(`(() => {
                 const entries = Array.from(document.querySelectorAll('#result .entry'));
                 return entries.map(e => ({
@@ -558,6 +581,16 @@ async function run() {
             await cdp.eval(`document.querySelector('.lang-seg[data-dict-lang="fr"]').focus()`);
             await cdp.keyPress('ArrowRight', 'ArrowRight', 39);
             await cdp.waitFor('window.__instantdict.activeLang === "es" && window.__instantdict.langCache.es.stage === "full"', 25000, 'ES full ready');
+
+            // Frequency-ordered ES autocomplete: "pe" -> pero/pensar/perder (not pecado/pecar), "es" -> estar/eso/esto
+            await cdp.eval(`(() => { const s = document.getElementById('search'); s.focus(); s.value = 'pe'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+            await new Promise((r) => setTimeout(r, 180));
+            const esPeWords = await cdp.eval(`Array.from(document.querySelectorAll('#suggestions .sugg-word')).map(el => el.textContent)`);
+            assert(esPeWords.includes('pero') && esPeWords.includes('pensar'), `ES "pe" suggestions must be frequency-ordered, got ${JSON.stringify(esPeWords)}`);
+            await cdp.eval(`(() => { const s = document.getElementById('search'); s.value = 'es'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+            await new Promise((r) => setTimeout(r, 180));
+            const esEsWords = await cdp.eval(`Array.from(document.querySelectorAll('#suggestions .sugg-word')).map(el => el.textContent)`);
+            assert(esEsWords.includes('estar') && esEsWords.includes('eso'), `ES "es" suggestions must be frequency-ordered, got ${JSON.stringify(esEsWords)}`);
 
             // pienso -> pensar verb MUST rank #1 above pienso noun!
             await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
