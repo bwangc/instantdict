@@ -303,6 +303,8 @@ let activeAudio = null;
 let activeAudioBtn = null;
 let popoverAnchorBtn = null;
 let debounceTimer = 0;
+let layoutAnimTimer = 0;
+let searchBoxOutOfView = false;
 let openDialogBefore = null;
 let dialogHistoryPushed = false;
 
@@ -325,6 +327,8 @@ const recentBar = document.getElementById('recentBar');
 const statusEl = document.getElementById('status');
 const srStatusEl = document.getElementById('srStatus');
 const resultEl = document.getElementById('result');
+const mobileSearchDock = document.getElementById('mobileSearchDock');
+const mobileDockLabel = document.getElementById('mobileDockLabel');
 const audioPopover = document.getElementById('audioPopover');
 
 const savedOpenBtn = document.getElementById('savedOpenBtn');
@@ -653,11 +657,9 @@ function recordRecentSearch(query, mode = 'auto', lang = activeLang) {
 
 function renderHomeHelpers() {
     const cfg = getCfg(activeLang);
-    starterRow.innerHTML =
-        `<span>try:</span>` +
-        cfg.starters
-            .map((s) => `<button type="button" data-action="starter" data-query="${escapeHtml(s.query)}" lang="${cfg.code}">${escapeHtml(s.label)}</button>`)
-            .join('<span aria-hidden="true">·</span>');
+    starterRow.innerHTML = cfg.starters
+        .map((s) => `<button type="button" data-action="starter" data-query="${escapeHtml(s.query)}" lang="${cfg.code}">${escapeHtml(s.label)}</button>`)
+        .join('<span aria-hidden="true">·</span>');
 
     const recent = recentByLang[activeLang] || [];
     if (!recent.length) {
@@ -943,7 +945,37 @@ function cycleLangMode() {
     updateUrl(q, langMode, false);
 }
 
-function clearResultsView({ toHome = true } = {}) {
+function syncMobileDock() {
+    if (!mobileSearchDock) return;
+    const active = Boolean(
+        searchContainer.classList.contains('has-results')
+        && lastQueryState?.hadResults
+        && searchBoxOutOfView
+    );
+    mobileSearchDock.hidden = !active;
+    if (active && mobileDockLabel) {
+        mobileDockLabel.textContent = searchInput.value.trim() || 'search…';
+    }
+}
+
+function enterSearchMode({ animate = true } = {}) {
+    if (searchContainer.classList.contains('has-results')) {
+        syncMobileDock();
+        return;
+    }
+    clearTimeout(layoutAnimTimer);
+    searchContainer.classList.remove('home-entering');
+    searchContainer.classList.add('has-results');
+    if (animate) {
+        searchContainer.classList.add('search-entering');
+        layoutAnimTimer = setTimeout(() => {
+            searchContainer.classList.remove('search-entering');
+        }, 320);
+    }
+    syncMobileDock();
+}
+
+function clearResultsView({ toHome = true, animateHome = true } = {}) {
     stopAllAudio();
     closeAudioPopover();
     hideSuggestions();
@@ -951,9 +983,21 @@ function clearResultsView({ toHome = true } = {}) {
     renderedEntries.clear();
     lastQueryState = null;
     if (toHome) {
-        searchContainer.classList.remove('has-results');
+        const wasSearching = searchContainer.classList.contains('has-results');
+        clearTimeout(layoutAnimTimer);
+        searchContainer.classList.remove('has-results', 'search-entering');
+        if (isCompactMobile() && document.activeElement === searchInput) {
+            searchInput.blur();
+        }
+        if (wasSearching && animateHome) {
+            searchContainer.classList.add('home-entering');
+            layoutAnimTimer = setTimeout(() => {
+                searchContainer.classList.remove('home-entering');
+            }, 260);
+        }
         renderHomeHelpers();
     }
+    syncMobileDock();
 }
 
 async function switchDictionaryLanguage(code, { pushHistory = true, keepQuery = true, nextQuery = undefined, nextMode = undefined, persistLang = true } = {}) {
@@ -992,8 +1036,8 @@ async function switchDictionaryLanguage(code, { pushHistory = true, keepQuery = 
     }
 
     // Preserve the query while loading the new language cleanly.
-    clearResultsView({ toHome: !queryToKeep });
-    if (queryToKeep) searchContainer.classList.add('has-results');
+    clearResultsView({ toHome: !queryToKeep, animateHome: false });
+    if (queryToKeep) enterSearchMode({ animate: false });
     try {
         await ensureLangLoaded(code);
         if (activeLang === code) {
@@ -2431,7 +2475,7 @@ function renderSentenceBreakdown(slot, sentence, { pushHistory = false } = {}) {
     closeAudioPopover();
     hideSuggestions();
     renderedEntries.clear();
-    searchContainer.classList.add('has-results');
+    enterSearchMode({ animate: true });
     updateUrl(sentence, langMode, pushHistory);
     if (pushHistory) recordRecentSearch(sentence, langMode, slot.code);
 
@@ -2501,6 +2545,7 @@ function renderSentenceBreakdown(slot, sentence, { pushHistory = false } = {}) {
     if (initialIdx >= 0) showTokenDetail(initialIdx);
     resultEl._sentenceSelect = showTokenDetail;
     lastQueryState = { query: sentence, mode: 'sentence', isSentence: true, hadResults: true };
+    syncMobileDock();
     setStatus('');
     announceSr(`Sentence breakdown, ${analyzed.length} words`);
 }
@@ -2544,7 +2589,7 @@ function doTargetSearch(slot, query, { pushHistory = false, altBanner = null } =
     stopAllAudio();
     closeAudioPopover();
     renderedEntries.clear();
-    searchContainer.classList.add('has-results');
+    enterSearchMode({ animate: true });
     updateUrl(query, langMode, pushHistory);
     if (pushHistory) recordRecentSearch(query, langMode, slot.code);
 
@@ -2638,6 +2683,7 @@ function doTargetSearch(slot, query, { pushHistory = false, altBanner = null } =
     resultEl.innerHTML = html;
     hydrateAutoOpenConjugations(resultEl);
     lastQueryState = { query, mode: 'target', isSentence: false, hadResults: true };
+    syncMobileDock();
     setStatus('');
     announceSr(`${candidates.length} ${candidates.length === 1 ? 'entry' : 'entries'} for ${query}`);
 }
@@ -2646,7 +2692,7 @@ function doEnSearch(slot, query, { pushHistory = false, altBanner = null } = {})
     stopAllAudio();
     closeAudioPopover();
     renderedEntries.clear();
-    searchContainer.classList.add('has-results');
+    enterSearchMode({ animate: true });
     updateUrl(query, langMode, pushHistory);
     if (pushHistory) recordRecentSearch(query, langMode, slot.code);
 
@@ -2684,6 +2730,7 @@ function doEnSearch(slot, query, { pushHistory = false, altBanner = null } = {})
         stemNote +
         entries.map((e) => renderEntryHtml(e, { lang: slot.code, slot })).join('');
     lastQueryState = { query, mode: 'en', isSentence: false, hadResults: true };
+    syncMobileDock();
     setStatus('');
     announceSr(`${entries.length} ${entries.length === 1 ? 'translation' : 'translations'} for ${query}`);
 }
@@ -3326,34 +3373,75 @@ langSwitcher.addEventListener('keydown', (e) => {
     langSwitcher.querySelector(`[data-dict-lang="${next}"]`)?.focus();
 });
 
+const isCompactMobile = () => window.matchMedia('(max-width: 599px)').matches;
+const isDesktopPointer = () => window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+
 brand.addEventListener('click', () => {
     searchInput.value = '';
     syncClearButton();
     clearResultsView({ toHome: true });
     updateUrl('', langMode, true);
-    searchInput.focus();
+    if (!isCompactMobile() && isDesktopPointer()) searchInput.focus();
+    else searchInput.blur();
 });
 
 clearBtn.addEventListener('click', () => {
     searchInput.value = '';
     syncClearButton();
-    clearResultsView({ toHome: true });
-    updateUrl('', langMode, false);
+    if (isCompactMobile()) {
+        clearResultsView({ toHome: false });
+        updateUrl('', langMode, false);
+        searchInput.focus();
+    } else {
+        clearResultsView({ toHome: true });
+        updateUrl('', langMode, false);
+        searchInput.focus();
+    }
+});
+
+mobileSearchDock?.addEventListener('click', () => {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    enterSearchMode({ animate: false });
     searchInput.focus();
+    searchInput.select();
+});
+
+// Idle-low, active-top on mobile: switch synchronously before the virtual keyboard rises.
+const promoteMobileSearch = () => {
+    if (isCompactMobile() && !searchContainer.classList.contains('has-results')) {
+        enterSearchMode({ animate: true });
+        window.scrollTo(0, 0);
+    }
+};
+searchInput.addEventListener('pointerdown', promoteMobileSearch);
+searchInput.addEventListener('focus', promoteMobileSearch);
+
+searchInput.addEventListener('blur', () => {
+    if (!isCompactMobile()) return;
+    setTimeout(() => {
+        if (isCompactMobile() && !searchInput.value.trim() && !lastQueryState && !searchContainer.contains(document.activeElement)) {
+            clearResultsView({ toHome: true });
+        }
+    }, 120);
 });
 
 langToggle.addEventListener('click', cycleLangMode);
 
-// P1 fix: 120ms debounce on typing, without destroying suggestions mid-word!
+// P1 fix: instant top-view switch on first keystroke (logo glides in from left) + 120ms debounced full render!
 searchInput.addEventListener('input', () => {
     syncClearButton();
     clearTimeout(debounceTimer);
     const q = searchInput.value.trim();
     if (!q) {
-        clearResultsView({ toHome: true });
+        if (isCompactMobile() && document.activeElement === searchInput) {
+            clearResultsView({ toHome: false });
+        } else {
+            clearResultsView({ toHome: true });
+        }
         updateUrl('', langMode, false);
         return;
     }
+    enterSearchMode({ animate: true });
     const slot = getSlot(activeLang);
     if (slot.stage !== 'stage1' && slot.stage !== 'loading2' && slot.stage !== 'full') return;
 
@@ -3783,7 +3871,9 @@ function boot() {
     if (urlParams.query) {
         searchInput.value = urlParams.query;
         syncClearButton();
-        searchContainer.classList.add('has-results');
+        enterSearchMode({ animate: false });
+    } else if (!isCompactMobile() && isDesktopPointer()) {
+        searchInput.focus();
     }
 
     if ('serviceWorker' in navigator) {
@@ -3794,6 +3884,17 @@ function boot() {
                 ensureLangFull(activeLang, { isRetry: true });
             }
         });
+    }
+
+    if ('IntersectionObserver' in window) {
+        const box = searchContainer.querySelector('.search-box');
+        if (box) {
+            const obs = new IntersectionObserver((entries) => {
+                searchBoxOutOfView = !entries[0]?.isIntersecting;
+                syncMobileDock();
+            }, { threshold: 0 });
+            obs.observe(box);
+        }
     }
 
     ensureLangLoaded(activeLang).catch(() => {});

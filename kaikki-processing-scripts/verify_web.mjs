@@ -336,7 +336,7 @@ async function run() {
             assert(boot.starters === 3, `Expected 3 starter examples, got ${boot.starters}`);
             assert(!boot.hasLiveOnMain, '<main id="result"> must NOT have aria-live="polite"');
             assert(boot.bg === 'rgb(250, 249, 246)', `Expected warm paper light bg, got ${boot.bg}`);
-            assert(boot.searchTop < 80 && boot.brandTop < 80, `Homepage should start in top searching layout: ${JSON.stringify(boot)}`);
+            assert(boot.brandTop >= 80 && boot.brandTop <= 260 && boot.searchTop > boot.brandTop, `Desktop homepage should start in poised editorial hero: ${JSON.stringify(boot)}`);
             const swCount = await cdp.eval(`navigator.serviceWorker ? navigator.serviceWorker.getRegistrations().then(r => r.length) : 0`);
             assert(swCount >= 1, `Expected Service Worker registered, got ${swCount}`);
             if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '01-home-light.png'));
@@ -358,10 +358,16 @@ async function run() {
             assert(afterTab.mode === 'auto', `Tab should NOT cycle search mode: ${JSON.stringify(afterTab)}`);
             assert(afterTab.hist === histBefore, `Tab should NOT push history`);
 
-            // Focus search, type "pa", verify combobox ARIA + Tab / Shift+Tab / Arrow / Ctrl+N cycling with UNOBSTRUCTED live preview!
+            // Focus search, type "pa", verify INSTANT top-view switch + wordmark left-slide trigger + Tab cycling with UNOBSTRUCTED live preview!
             const recentsBefore = await cdp.eval(`JSON.parse(localStorage.getItem('instantdict_recent_v4') || '{"fr":[]}').fr?.length || 0`);
             await cdp.eval(`document.getElementById('search').focus()`);
             await cdp.send('Input.insertText', { text: 'pa' });
+            const instantSwitch = await cdp.eval(`({
+                hasResults: document.getElementById('searchContainer').classList.contains('has-results'),
+                searchEntering: document.getElementById('searchContainer').classList.contains('search-entering'),
+                searchTop: document.querySelector('.search-box').getBoundingClientRect().top,
+            })`);
+            assert(instantSwitch.hasResults && instantSwitch.searchEntering && instantSwitch.searchTop < 80, `Typing should switch instantly to top view with logo slide-in: ${JSON.stringify(instantSwitch)}`);
             await new Promise((r) => setTimeout(r, 200));
             await cdp.keyPress('Tab', 'Tab', 9);
             const combo = await cdp.eval(`(() => {
@@ -447,11 +453,12 @@ async function run() {
 
         // 3. Editorial entry (cœur, Cœur proper-noun rank, epicene élève, restored words, audio popover, reverse search)
         await check('Editorial entry (cœur/Cœur, élève mf, audio popover, restored FR & EN→FR)', async () => {
-            await cdp.eval(`window.__instantdict.runQuery('', { pushHistory: false, showSuggestions: false })`);
-            const homeSearchTop = await cdp.eval(`document.querySelector('.search-box').getBoundingClientRect().top`);
             await searchNow('cœur');
-            const resultSearchTop = await cdp.eval(`document.querySelector('.search-box').getBoundingClientRect().top`);
-            assert(Math.abs(homeSearchTop - resultSearchTop) <= 0.5, `Search bar jumped from y=${homeSearchTop} to y=${resultSearchTop}`);
+            const coeurTop = await cdp.eval(`document.querySelector('.search-box').getBoundingClientRect().top`);
+            await searchNow('élève');
+            const eleveTop = await cdp.eval(`document.querySelector('.search-box').getBoundingClientRect().top`);
+            assert(coeurTop < 80 && Math.abs(coeurTop - eleveTop) <= 0.5, `Search bar shifted across results: ${coeurTop} -> ${eleveTop}`);
+            await searchNow('cœur');
             const coeur = await cdp.eval(`(() => {
                 const entries = Array.from(document.querySelectorAll('#result .entry'));
                 return entries.map(e => ({
@@ -815,13 +822,34 @@ async function run() {
                 `Anki TSV missing tags/dedupe/quoting: ${tsv}`);
         });
 
-        // 7. Mobile 390px single-tense conjugation switcher + Light/Dark screenshots
-        await check('Mobile 390px single-tense switcher, Inspector Strip, touch targets & dark entry', async () => {
+        // 7. Mobile 390px idle-low home, active-top search, bottom reading dock, single-tense conjugation & Light/Dark screenshots
+        await check('Mobile 390px thumb-zone home, active-top search, reading dock & single-tense switcher', async () => {
             await cdp.send('Emulation.setDeviceMetricsOverride', {
                 width: 390, height: 844, deviceScaleFactor: 2, mobile: true,
             });
+            // Mobile home: search sits low in thumb zone, unfocused, dock hidden; tapping search promotes immediately to top
+            await cdp.eval(`document.getElementById('brand').click()`);
+            await new Promise((r) => setTimeout(r, 80));
+            const mobHome = await cdp.eval(`({
+                hasResults: document.getElementById('searchContainer').classList.contains('has-results'),
+                searchTop: document.querySelector('.search-box').getBoundingClientRect().top,
+                activeId: document.activeElement?.id || '',
+                dockHidden: document.getElementById('mobileSearchDock').hidden,
+            })`);
+            assert(!mobHome.hasResults && mobHome.searchTop > 360 && mobHome.activeId !== 'search' && mobHome.dockHidden, `Mobile home search should sit low & unfocused: ${JSON.stringify(mobHome)}`);
+
+            await cdp.eval(`document.getElementById('search').focus()`);
+            const mobActive = await cdp.eval(`({
+                hasResults: document.getElementById('searchContainer').classList.contains('has-results'),
+                searchTop: document.querySelector('.search-box').getBoundingClientRect().top,
+                dockDisplay: getComputedStyle(document.getElementById('mobileSearchDock')).display,
+            })`);
+            assert(mobActive.hasResults && mobActive.searchTop < 160 && mobActive.dockDisplay === 'none', `Mobile focus should promote search to top & hide dock: ${JSON.stringify(mobActive)}`);
+            await cdp.eval(`document.getElementById('search').blur()`);
+
             await searchNow('levantarse');
-            await cdp.eval(`document.querySelector('[data-disclosure="conj"] .disclosure-trigger').click()`);
+            await cdp.eval(`window.scrollTo(0, 0); document.getElementById('search').blur(); document.querySelector('[data-disclosure="conj"] .disclosure-trigger').click()`);
+            await new Promise((r) => setTimeout(r, 120));
             const mob = await cdp.eval(`(() => {
                 const desktopDisplay = getComputedStyle(document.querySelector('.conj-table')).display;
                 const mobileDisplay = getComputedStyle(document.querySelector('.conj-mobile')).display;
@@ -830,12 +858,31 @@ async function run() {
                 const lastRowBottom = document.querySelector('.conj-mobile-table tr:last-child').getBoundingClientRect().bottom;
                 const inspTop = document.querySelector('.conj-inspector').getBoundingClientRect().top;
                 const searchBoxW = document.querySelector('.search-box').getBoundingClientRect().width;
+                const dockHiddenAtTop = document.getElementById('mobileSearchDock').hidden;
                 const overflow = document.documentElement.scrollWidth - window.innerWidth;
-                return { desktopDisplay, mobileDisplay, rows, selectH, lastRowBottom, inspTop, searchBoxW, overflow };
+                return { desktopDisplay, mobileDisplay, rows, selectH, lastRowBottom, inspTop, searchBoxW, dockHiddenAtTop, overflow };
             })()`);
             assert(mob.desktopDisplay === 'none' && mob.mobileDisplay === 'block' && mob.rows === 6, `Mobile single-tense view broken: ${JSON.stringify(mob)}`);
             assert(mob.selectH >= 44 && mob.searchBoxW >= 340 && mob.overflow <= 1, `Mobile target size / full-width search / overflow failed: ${JSON.stringify(mob)}`);
+            assert(mob.dockHiddenAtTop, `Mobile reading dock MUST stay hidden at scrollY=0 when top search is visible`);
             assert(mob.inspTop >= mob.lastRowBottom - 1, `Mobile Inspector Strip overlapped row 6: ${JSON.stringify(mob)}`);
+
+            // Verify scrolling past top search on a tall mobile entry reveals bottom reading dock & clears bottom content
+            await cdp.eval(`window.__instantdict.switchDictionaryLanguage('fr', { pushHistory: false, nextQuery: 'vais' })`);
+            await new Promise((r) => setTimeout(r, 150));
+            const dockAtTop = await cdp.eval(`document.getElementById('mobileSearchDock').hidden`);
+            assert(dockAtTop, `Mobile dock must be hidden at scrollY=0 on vais`);
+            await cdp.eval(`window.scrollTo(0, document.documentElement.scrollHeight)`);
+            await new Promise((r) => setTimeout(r, 180));
+            const mobScrolled = await cdp.eval(`(() => {
+                const dock = document.getElementById('mobileSearchDock');
+                const dockRect = dock.getBoundingClientRect();
+                const inspRect = document.querySelector('.conj-inspector').getBoundingClientRect();
+                return { scrollY: window.scrollY, dockHidden: dock.hidden, dockTop: dockRect.top, dockH: dockRect.height, inspBottom: inspRect.bottom };
+            })()`);
+            assert(mobScrolled.scrollY > 100 && !mobScrolled.dockHidden && mobScrolled.dockH >= 44 && mobScrolled.dockTop > 720, `Mobile bottom dock should appear after scrolling past top search: ${JSON.stringify(mobScrolled)}`);
+            assert(mobScrolled.inspBottom <= mobScrolled.dockTop + 2, `Bottom padding should keep last inspector clear of dock: ${JSON.stringify(mobScrolled)}`);
+            await cdp.eval(`window.scrollTo(0, 0)`);
             if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '08-mobile-es-conjugation-light.png'));
 
             // Dark mode mobile entry on cœur
