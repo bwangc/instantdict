@@ -1,133 +1,122 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#1a1a2e">
-    <meta name="description" content="Fast, offline-capable French ↔ English dictionary with smart irregular verb conjugations, audio, idioms, and sentence glossing.">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#141416" media="(prefers-color-scheme: dark)">
+    <meta name="description" content="Instant offline-capable French &amp; Spanish ↔ English dictionary with smart conjugations, regional audio, idioms, and sentence breakdown.">
     <title>Instantdict</title>
     <link rel="icon" type="image/svg+xml" href="icon.svg">
     <link rel="manifest" href="manifest.json">
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-    <div class="lang-switcher" id="langSwitcher" role="radiogroup" aria-label="Dictionary language">
-        <button type="button" class="lang-seg active" data-dict-lang="fr" role="radio" aria-checked="true" title="French ↔ English dictionary">FR</button>
-        <button type="button" class="lang-seg" data-dict-lang="es" role="radio" aria-checked="false" title="Spanish ↔ English dictionary">ES</button>
-    </div>
-
-    <nav class="top-bar" aria-label="Tools">
-        <button type="button" class="top-btn" id="savedOpenBtn" title="Saved words & Anki export">
-            <span>★ Saved</span>
-            <span class="badge-count" id="savedCount"></span>
-        </button>
-        <button type="button" class="top-btn" id="drillOpenBtn" title="Practice French verb conjugations">
-            <span>Drill</span>
-        </button>
-        <button type="button" class="top-btn" id="shortcutsOpenBtn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
-            <span>?</span>
-        </button>
-    </nav>
-
-    <div class="search-container" id="container">
-        <h1 id="brand" title="Clear search">Instantdict</h1>
-        <div class="input-wrapper">
-            <input
-                type="text"
-                id="search"
-                placeholder="Search French or English, or paste a sentence..."
-                autocomplete="off"
-                autocorrect="off"
-                autocapitalize="off"
-                spellcheck="false"
-                aria-label="Search dictionary"
-                aria-autocomplete="list"
-                aria-controls="suggestions"
-                aria-expanded="false"
-                role="combobox"
-                autofocus
-            >
-            <button type="button" class="clear-btn" id="clearBtn" aria-label="Clear search" title="Clear">&times;</button>
-            <button type="button" class="lang-toggle" id="langToggle" aria-label="Cycle search language mode (Tab)" title="Click or press Tab to cycle Auto / FR→EN / EN→FR">Auto</button>
-            <div class="suggestions" id="suggestions" role="listbox"></div>
+    <header class="top-chrome">
+        <div class="lang-switcher" id="langSwitcher" role="radiogroup" aria-label="Dictionary language">
+            <button type="button" class="lang-seg active" data-dict-lang="fr" role="radio" aria-checked="true" tabindex="0">FR</button>
+            <button type="button" class="lang-seg" data-dict-lang="es" role="radio" aria-checked="false" tabindex="-1">ES</button>
         </div>
-        <div class="recent-bar" id="recentBar" aria-label="Recent searches"></div>
-        <div class="status loading" id="status" role="status" aria-live="polite">Loading dictionary...</div>
-    </div>
-
-    <main id="result" aria-live="polite"></main>
-
-    <!-- Saved Words & Anki Export Modal -->
-    <div class="modal-backdrop" id="savedModal" role="dialog" aria-modal="true" aria-labelledby="savedModalTitle">
-        <div class="modal">
-            <div class="modal-header">
-                <h2 id="savedModalTitle">Saved Words</h2>
-                <button type="button" class="modal-close" data-close-modal="savedModal" aria-label="Close">&times;</button>
-            </div>
-            <div class="modal-body" id="savedModalBody"></div>
-            <div class="modal-footer">
-                <button type="button" class="btn-secondary" id="drillSavedBtn">Drill Saved Verbs</button>
-                <button type="button" class="btn-primary" id="exportAnkiBtn">Export Anki (.tsv)</button>
-            </div>
+        <div class="utility-bar" role="group" aria-label="Dictionary tools">
+            <button type="button" class="util-btn" id="savedOpenBtn" aria-label="Saved words">
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round">
+                    <path d="M12 2 15.1 8.4 22.2 9.4 17.1 14.4 18.3 21.4 12 18.1 5.7 21.4 6.9 14.4 1.8 9.4 8.9 8.4Z"/>
+                </svg>
+                <span>Saved</span>
+                <span class="util-count" id="savedCount"></span>
+            </button>
+            <button type="button" class="util-btn" id="drillOpenBtn">Drill</button>
+            <button type="button" class="util-btn util-btn--icon" id="shortcutsOpenBtn" aria-label="Keyboard shortcuts">?</button>
         </div>
-    </div>
+    </header>
 
-    <!-- Conjugation Drill Modal -->
-    <div class="modal-backdrop" id="drillModal" role="dialog" aria-modal="true" aria-labelledby="drillModalTitle">
-        <div class="modal">
-            <div class="modal-header">
-                <h2 id="drillModalTitle">Conjugation Drill</h2>
-                <button type="button" class="modal-close" data-close-modal="drillModal" aria-label="Close">&times;</button>
-            </div>
-            <div class="modal-body">
-                <div class="drill-controls" id="drillPoolPills" aria-label="Verb deck"></div>
-                <div class="drill-controls" id="drillTensePills" aria-label="Tense filter"></div>
-                <div class="drill-stats">
-                    <span id="drillStreak">Streak: 0</span>
-                    <span id="drillScore">Score: 0 / 0</span>
-                </div>
-                <div class="drill-card" id="drillCard">
-                    <div class="drill-tense" id="drillTenseLabel"></div>
-                    <div class="drill-verb" id="drillVerbLabel"></div>
-                    <div class="drill-gloss" id="drillGlossLabel"></div>
-                    <div class="drill-prompt-row">
-                        <span class="drill-pronoun" id="drillPronounLabel"></span>
-                        <input type="text" class="drill-input" id="drillInput" placeholder="Type conjugation..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
-                    </div>
-                    <div class="drill-feedback" id="drillFeedback"></div>
-                    <div class="drill-actions">
-                        <button type="button" class="btn-primary" id="drillSubmitBtn">Check</button>
-                        <button type="button" class="btn-secondary" id="drillSkipBtn">Skip</button>
-                        <button type="button" class="btn-secondary" id="drillInspectBtn">Full Table</button>
-                    </div>
-                </div>
-            </div>
+    <div class="search-container" id="searchContainer">
+        <h1 class="wordmark-heading"><button type="button" id="brand" class="wordmark">Instantdict</button></h1>
+        <div class="search-box">
+            <input type="search" id="search" enterkeyhint="search"
+                placeholder="Search French or English, or paste a sentence…"
+                autocomplete="off" spellcheck="false" autofocus role="combobox"
+                aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions" aria-label="Search dictionary">
+            <button type="button" class="clear-btn" id="clearBtn" aria-label="Clear search" hidden>&times;</button>
+            <button type="button" class="mode-btn" id="langToggle" aria-label="Search direction">Auto <span aria-hidden="true">▾</span></button>
+            <div class="suggestions" id="suggestions" role="listbox" aria-label="Search suggestions"></div>
         </div>
+        <div class="starter-row" id="starterRow" role="group" aria-label="Example searches"></div>
+        <div class="recent-bar" id="recentBar" role="group" aria-label="Recent searches"></div>
+        <div class="status" id="status" role="status" aria-live="polite"></div>
+        <div class="sr-only" id="srStatus" role="status" aria-live="polite"></div>
     </div>
 
-    <!-- Keyboard Shortcuts Modal -->
-    <div class="modal-backdrop" id="shortcutsModal" role="dialog" aria-modal="true" aria-labelledby="shortcutsModalTitle">
-        <div class="modal">
-            <div class="modal-header">
-                <h2 id="shortcutsModalTitle">Keyboard Shortcuts</h2>
-                <button type="button" class="modal-close" data-close-modal="shortcutsModal" aria-label="Close">&times;</button>
-            </div>
-            <div class="modal-body">
-                <div class="shortcut-list">
-                    <div class="shortcut-row"><span>Focus search bar</span><kbd>/</kbd></div>
-                    <div class="shortcut-row"><span>Cycle language mode (Auto / FR→EN / EN→FR)</span><kbd>Tab</kbd></div>
-                    <div class="shortcut-row"><span>Toggle conjugation table on top verb</span><kbd>c</kbd></div>
-                    <div class="shortcut-row"><span>Play audio on top entry</span><kbd>a</kbd></div>
-                    <div class="shortcut-row"><span>Star / save top entry</span><kbd>s</kbd></div>
-                    <div class="shortcut-row"><span>Navigate autocomplete suggestions</span><kbd>↑</kbd> / <kbd>↓</kbd></div>
-                    <div class="shortcut-row"><span>Close modal or clear search</span><kbd>Esc</kbd></div>
-                    <div class="shortcut-row"><span>Show this shortcuts guide</span><kbd>?</kbd></div>
-                </div>
-            </div>
+    <main id="result" class="reading-col"></main>
+    <div id="audioPopover" class="audio-popover" role="menu" aria-label="Pronunciation region" hidden></div>
+
+    <dialog id="savedModal" class="modal-dialog" aria-labelledby="savedModalTitle">
+        <header class="modal-header">
+            <h2 id="savedModalTitle">Saved words</h2>
+            <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+        </header>
+        <div class="modal-body" id="savedModalBody"></div>
+        <footer class="modal-footer">
+            <button type="button" class="btn-primary" id="exportAnkiBtn">Export Anki (.tsv)</button>
+            <button type="button" class="btn-secondary" id="drillSavedBtn">Drill saved verbs</button>
+        </footer>
+    </dialog>
+
+    <dialog id="drillModal" class="modal-dialog drill-dialog" aria-labelledby="drillModalTitle">
+        <header class="modal-header">
+            <h2 id="drillModalTitle">French drill</h2>
+            <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+        </header>
+        <div class="drill-config-row">
+            <select id="drillPoolSelect" class="drill-select" aria-label="Verb pool">
+                <option value="irregulars">Core irregulars</option>
+                <option value="top100">Top 100 verbs</option>
+                <option value="saved">Saved verbs</option>
+            </select>
+            <select id="drillTenseSelect" class="drill-select" aria-label="Tense"></select>
+            <label id="drillVosotrosWrap" class="drill-check" hidden>
+                <input type="checkbox" id="drillVosotros"> <span>vosotros</span>
+            </label>
         </div>
-    </div>
+        <div class="drill-stage">
+            <div class="drill-verb" id="drillVerb"></div>
+            <div class="drill-gloss" id="drillGloss"></div>
+            <div class="drill-cue" id="drillCue"></div>
+            <input type="text" class="drill-input" id="drillInput" aria-label="Type conjugated form"
+                autocomplete="off" spellcheck="false" autocapitalize="none">
+            <div class="drill-accents" id="drillAccents" role="group" aria-label="Insert accented letter"></div>
+            <div class="drill-actions">
+                <button type="button" class="btn-primary" id="drillSubmitBtn">Check</button>
+                <button type="button" class="btn-ghost" id="drillSkipBtn">Skip</button>
+            </div>
+            <div class="drill-feedback-row" id="drillFeedbackRow">
+                <span class="drill-feedback" id="drillFeedback" role="status" aria-live="polite"></span>
+                <button type="button" class="link-btn" id="drillInspectBtn" hidden>See table</button>
+            </div>
+            <div class="drill-stats" id="drillStats"></div>
+        </div>
+    </dialog>
 
-    <div id="conjTooltip" class="conj-tooltip" role="tooltip" aria-hidden="true"></div>
+    <dialog id="shortcutsModal" class="modal-dialog shortcuts-dialog" aria-labelledby="shortcutsModalTitle">
+        <header class="modal-header">
+            <h2 id="shortcutsModalTitle">Keyboard shortcuts</h2>
+            <button type="button" class="modal-close" data-close-modal aria-label="Close">&times;</button>
+        </header>
+        <table class="shortcuts-table" aria-labelledby="shortcutsModalTitle">
+            <tbody>
+                <tr><th scope="row"><kbd>/</kbd></th><td>Focus search</td></tr>
+                <tr><th scope="row"><kbd>Alt+M</kbd></th><td>Cycle search direction</td></tr>
+                <tr><th scope="row"><kbd>↑</kbd> / <kbd>↓</kbd></th><td>Navigate suggestions</td></tr>
+                <tr><th scope="row"><kbd>Enter</kbd></th><td>Select or search</td></tr>
+                <tr><th scope="row"><kbd>Esc</kbd></th><td>Clear or close dialog</td></tr>
+                <tr><th scope="row"><kbd>s</kbd></th><td>Save/unsave word</td></tr>
+                <tr><th scope="row"><kbd>c</kbd></th><td>Toggle conjugation table</td></tr>
+                <tr><th scope="row"><kbd>d</kbd></th><td>Open conjugation drill</td></tr>
+                <tr><th scope="row"><kbd>?</kbd></th><td>Show shortcuts</td></tr>
+            </tbody>
+        </table>
+    </dialog>
+
     <script src="app.js" defer></script>
 </body>
 </html>

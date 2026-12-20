@@ -3,6 +3,8 @@ name: Deploy Instantdict to GitHub Pages
 on:
   push:
     branches: ["main"]
+  pull_request:
+    branches: ["main"]
   workflow_dispatch:
 
 permissions:
@@ -15,7 +17,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run Python quality tests & golden gate
+        run: |
+          python3 kaikki-processing-scripts/test_en_fr.py
+          python3 kaikki-processing-scripts/test_en_es.py
+          python3 kaikki-processing-scripts/golden_gate.py
+      - name: Install Chromium for E2E verification
+        run: npx --yes playwright install chromium --with-deps
+      - name: Run web E2E verification
+        run: node kaikki-processing-scripts/verify_web.mjs
+
   deploy:
+    needs: verify
+    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

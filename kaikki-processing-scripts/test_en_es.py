@@ -11,6 +11,8 @@ Run: python3 kaikki-processing-scripts/test_en_es.py
 
 import json
 import gzip
+import re
+import unicodedata
 from pathlib import Path
 
 
@@ -294,21 +296,42 @@ def test_no_junk_entries(index, freq):
 
 
 def test_spanish_assets_integrity(base_dir):
-    """Verify es-dict, es-10k, and es-forms cover core verbs, reflexives, function words, and clean tags."""
+    """Verify full es-dict, es-10k, and es-forms cover core verbs, reflexives, function words, and clean tags."""
+    with gzip.open(base_dir / 'web/data/es-dict.json.gz', 'rt', encoding='utf-8') as f:
+        full_payload = json.load(f)
     with gzip.open(base_dir / 'web/data/es-10k.json.gz', 'rt', encoding='utf-8') as f:
-        w10k = json.load(f)['words']
+        w10k_payload = json.load(f)
     with gzip.open(base_dir / 'web/data/es-10k-forms.json.gz', 'rt', encoding='utf-8') as f:
         f10k = json.load(f)['forms']
 
+    wfull = full_payload['words']
+    w10k = w10k_payload['words']
+
     failures = []
     checks = 0
+
+    # Schema version & zero numeric-only keys in full es-dict
+    checks += 1
+    if full_payload.get('schema_version') != 2 or w10k_payload.get('schema_version') != 2:
+        failures.append("Expected schema_version==2 in es-dict & es-10k")
+
+    checks += 1
+    num_keys = [k for k in wfull if re.fullmatch(r'\d+', k)]
+    if num_keys:
+        failures.append(f"es-dict has {len(num_keys)} numeric-only keys: {num_keys[:5]}")
+
+    # Restored real words in full es-dict
+    for w in ('obsoleto', 'arcaico', 'abreviatura', 'levantarse', 'sentarse', 'despertarse', 'pan', 'haber'):
+        checks += 1
+        if w not in wfull or not any(e.get('senses') for e in wfull[w]):
+            failures.append(f"restored word '{w}' missing from es-dict")
 
     # Core verbs & reflexive -se verbs in 10k
     required_verbs = [
         'hablar', 'comer', 'vivir', 'ser', 'estar', 'ir', 'tener', 'hacer',
         'poder', 'pensar', 'pedir', 'haber', 'llover',
         'llamarse', 'irse', 'levantarse', 'acordarse', 'sentarse',
-        'quedarse', 'ponerse', 'hacerse', 'darse', 'sentirse',
+        'quedarse', 'ponerse', 'hacerse', 'darse', 'sentirse', 'despertarse', 'reírse',
     ]
     for v in required_verbs:
         checks += 1
@@ -323,22 +346,43 @@ def test_spanish_assets_integrity(base_dir):
             if bad_tags:
                 failures.append(f"verb '{v}' contains unfiltered metadata/clitic forms: {bad_tags[:2]}")
 
-    # Essential function words & single letters in 10k
+    # Check levantarse sense curation (clean senses first, no redundant 'reflexive' tag, sexual sense tagged vulgar)
+    checks += 1
+    lev_entries = [e for e in wfull.get('levantarse', []) if e.get('pos') == 'verb']
+    if not lev_entries or not lev_entries[0].get('senses'):
+        failures.append("levantarse missing verb senses in es-dict")
+    else:
+        lev_senses = lev_entries[0]['senses']
+        if 'have sex' in (lev_senses[0].get('gloss') or '').lower() or 'vulgar' in lev_senses[0].get('tags', []):
+            failures.append(f"levantarse first sense is vulgar/sexual: {lev_senses[0]}")
+        elif any('reflexive' in s.get('tags', []) for s in lev_senses):
+            failures.append(f"levantarse still carries redundant 'reflexive' tag: {lev_senses}")
+
+    # Check despertarse upstream typo fixed (me despierto / despiértate, NOT me desperto / despértate)
+    checks += 1
+    desp_forms = {fm.get('form') for e in wfull.get('despertarse', []) if e.get('pos') == 'verb' for fm in e.get('forms', [])}
+    if 'me despierto' not in desp_forms or 'despiértate' not in desp_forms or 'me desperto' in desp_forms:
+        failures.append(f"despertarse has broken conjugation forms")
+
+    # Essential function words, contractions, apocopic words & single letters in 10k
     required_func = [
         'a', 'y', 'o', 'e', 'u', 'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas',
-        'mis', 'tus', 'sus', 'del', 'al', 'ella', 'ellos', 'ellas',
-        'nosotros', 'vosotros', 'ustedes', 'esta', 'estos', 'esos',
+        'mi', 'tu', 'mis', 'tus', 'sus', 'del', 'al', 'buen', 'gran',
+        'ella', 'ellos', 'ellas', 'nosotros', 'vosotros', 'ustedes', 'esta', 'estos', 'esos',
     ]
     for w in required_func:
         checks += 1
         if w not in w10k:
             failures.append(f"essential function word '{w}' missing from es-10k")
 
-    # Noun genders
-    gender_checks = {'casa': 'f', 'perro': 'm', 'agua': 'f', 'problema': 'm', 'mano': 'f', 'profesor': 'm'}
+    # Noun genders including epicene 'mf'
+    gender_checks = {
+        'casa': 'f', 'perro': 'm', 'agua': 'f', 'problema': 'm', 'mano': 'f', 'profesor': 'm',
+        'estudiante': 'mf', 'artista': 'mf',
+    }
     for n, expected_g in gender_checks.items():
         checks += 1
-        noun_entries = [e for e in w10k.get(n, []) if e.get('pos') == 'noun']
+        noun_entries = [e for e in wfull.get(n, []) if e.get('pos') == 'noun']
         if not noun_entries or noun_entries[0].get('gender') != expected_g:
             failures.append(f"noun '{n}' expected gender '{expected_g}', got {noun_entries[0].get('gender') if noun_entries else None}")
 
@@ -348,7 +392,7 @@ def test_spanish_assets_integrity(base_dir):
         ('tengo', 'tener'), ('voy', 'ir'), ('hablás', 'hablar'), ('hablara', 'hablar'),
         ('hablase', 'hablar'), ('hablando', 'hablar'), ('hablado', 'hablar'),
         ('vete', 'irse'), ('siéntate', 'sentarse'), ('levántate', 'levantarse'),
-        ('felices', 'feliz'), ('profesora', 'profesor'),
+        ('despiértate', 'despertarse'), ('felices', 'feliz'), ('profesora', 'profesor'),
     ]
     for form, lemma in form_checks:
         checks += 1

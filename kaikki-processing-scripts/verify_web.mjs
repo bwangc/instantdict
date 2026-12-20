@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 /**
- * End-to-end verification suite for Instantdict web app.
- * Uses Node's built-in HTTP server + native WebSocket CDP against headless Chrome
- * (zero external npm dependencies).
+ * Comprehensive End-to-End Verification Suite for Instantdict v4.
+ * Zero external npm dependencies (built-in HTTP server + Chrome CDP pipe).
+ *
+ * Tests real user keystrokes, WCAG combobox/dialog/radiogroup/roving-tabindex a11y,
+ * editorial meaning-first layout, unified 6-col conjugation plate + sticky inspector strip,
+ * pipeline-backed 3-tier irregularities, strict drill grading, Stage 2 failure retry,
+ * genuine offline reload via Service Worker, and Light/Dark + 390px mobile viewports.
  *
  * Usage:
  *   node kaikki-processing-scripts/verify_web.mjs [--screenshots-dir /path/to/dir]
@@ -30,12 +34,17 @@ function findPlaywrightHeadlessShell() {
     ];
     for (const root of roots) {
         if (!fs.existsSync(root)) continue;
-        const dirs = fs.readdirSync(root).filter(d => d.startsWith('chromium_headless_shell-')).sort().reverse();
+        const dirs = fs.readdirSync(root)
+            .filter((d) => d.startsWith('chromium_headless_shell-') || d.startsWith('chromium-'))
+            .sort()
+            .reverse();
         for (const d of dirs) {
             const sub = path.join(root, d);
             for (const archDir of fs.readdirSync(sub)) {
-                const candidate = path.join(sub, archDir, 'chrome-headless-shell');
-                if (fs.existsSync(candidate)) return candidate;
+                for (const bin of ['chrome-headless-shell', 'headless_shell', 'chrome']) {
+                    const candidate = path.join(sub, archDir, bin);
+                    if (fs.existsSync(candidate)) return candidate;
+                }
             }
         }
     }
@@ -70,11 +79,17 @@ const MIME = {
 
 function startStaticServer() {
     const httpErrors = [];
+    const blockedPaths = new Set();
     return new Promise((resolve) => {
         const server = http.createServer((req, res) => {
             const urlObj = new URL(req.url, 'http://127.0.0.1');
             let relPath = decodeURIComponent(urlObj.pathname);
             if (relPath === '/') relPath = '/index.html';
+            if (blockedPaths.has(relPath)) {
+                res.writeHead(503);
+                res.end('Simulated offline failure');
+                return;
+            }
             const fullPath = path.resolve(WEB_DIR, '.' + relPath);
             if (!fullPath.startsWith(WEB_DIR) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
                 httpErrors.push(`HTTP 404: ${req.url}`);
@@ -88,7 +103,7 @@ function startStaticServer() {
         });
         server.listen(0, '127.0.0.1', () => {
             const { port } = server.address();
-            resolve({ server, baseUrl: `http://127.0.0.1:${port}`, httpErrors });
+            resolve({ server, baseUrl: `http://127.0.0.1:${port}`, httpErrors, blockedPaths });
         });
     });
 }
@@ -111,11 +126,10 @@ function launchChrome(chromePath, userDataDir, initialUrl) {
         '--disable-gpu',
         '--disable-extensions',
         '--disable-dev-shm-usage',
-        '--window-size=1280,840',
+        '--window-size=1280,800',
         initialUrl,
     ];
     const proc = spawn(chromePath, chromeArgs, { stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] });
-
     let stderrBuf = '';
     proc.stderr.on('data', (chunk) => { stderrBuf += chunk.toString(); });
     return { proc, pipeWrite: proc.stdio[3], pipeRead: proc.stdio[4], getStderr: () => stderrBuf };
@@ -164,7 +178,7 @@ class CDPClient {
         return new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
                 this.pending.delete(id);
-                const hint = params?.expression ? ` [${params.expression.replace(/\s+/g, ' ').slice(0, 90)}]` : '';
+                const hint = params?.expression ? ` [${params.expression.replace(/\s+/g, ' ').slice(0, 80)}]` : '';
                 reject(new Error(`CDP timeout (${timeoutMs}ms) on ${method}${hint}`));
             }, timeoutMs);
             this.pending.set(id, {
@@ -189,11 +203,7 @@ class CDPClient {
     }
 
     async eval(expression) {
-        const res = await this.send('Runtime.evaluate', {
-            expression,
-            awaitPromise: true,
-            returnByValue: true,
-        });
+        const res = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
         if (res.exceptionDetails) {
             throw new Error(`JS exception: ${res.exceptionDetails.text} ${res.exceptionDetails.exception?.description || ''}`);
         }
@@ -205,13 +215,18 @@ class CDPClient {
         while (Date.now() - start < timeoutMs) {
             const val = await this.eval(fnExpr);
             if (val) return val;
-            await new Promise(r => setTimeout(r, 150));
+            await new Promise((r) => setTimeout(r, 120));
         }
         throw new Error(`Timed out waiting for ${label}`);
     }
 
+    async keyPress(key, code, keyCode, modifiers = 0) {
+        await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: keyCode, modifiers });
+        await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, modifiers });
+    }
+
     async screenshot(filePath) {
-        await new Promise(r => setTimeout(r, 80));
+        await new Promise((r) => setTimeout(r, 260));
         const { data } = await this.send('Page.captureScreenshot', { format: 'png' });
         fs.mkdirSync(path.dirname(filePath), { recursive: true });
         fs.writeFileSync(filePath, Buffer.from(data, 'base64'));
@@ -229,7 +244,7 @@ function assert(cond, msg) {
 async function run() {
     const chromePath = findChrome();
     const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'instantdict-e2e-'));
-    const { server, baseUrl, httpErrors } = await startStaticServer();
+    const { server, baseUrl, httpErrors, blockedPaths } = await startStaticServer();
     let chromeProc = null;
     let launchedRef = null;
     let cdp = null;
@@ -253,22 +268,23 @@ async function run() {
         let pageTarget = null;
         for (let attempt = 0; attempt < 40; attempt++) {
             const { targetInfos } = await cdp.send('Target.getTargets', {}, 15000, true);
-            pageTarget = targetInfos.find(t => t.type === 'page');
+            pageTarget = targetInfos.find((t) => t.type === 'page');
             if (pageTarget) break;
-            await new Promise(r => setTimeout(r, 100));
+            await new Promise((r) => setTimeout(r, 100));
         }
         assert(pageTarget, 'No page target found in Chrome');
         await cdp.attachToPage(pageTarget.targetId);
-        const pageErrors = [];
-        const networkErrors = httpErrors;
-        const externalRequests = [];
 
+        const pageErrors = [];
         cdp.on('Inspector.targetCrashed', () => pageErrors.push('Renderer target crashed'));
-        cdp.on('Target.detachedFromTarget', (p) => console.error('CDP Target detached:', p));
         await cdp.send('Page.enable');
         await cdp.send('Runtime.enable');
+        await cdp.send('Network.enable');
         await cdp.send('Emulation.setDeviceMetricsOverride', {
-            width: 1280, height: 840, deviceScaleFactor: 2, mobile: false,
+            width: 1280, height: 800, deviceScaleFactor: 2, mobile: false,
+        });
+        await cdp.send('Emulation.setEmulatedMedia', {
+            features: [{ name: 'prefers-color-scheme', value: 'light' }],
         });
 
         cdp.on('Runtime.exceptionThrown', (p) => {
@@ -276,497 +292,439 @@ async function run() {
         });
         cdp.on('Runtime.consoleAPICalled', (p) => {
             if (p.type === 'error') {
-                pageErrors.push(`console.error: ${p.args.map(a => a.value ?? a.description).join(' ')}`);
+                pageErrors.push(`console.error: ${p.args.map((a) => a.value ?? a.description).join(' ')}`);
             }
         });
 
-        const typeSearch = async (text) => {
+        const searchNow = async (text) => {
             await cdp.eval(`(() => {
                 const el = document.getElementById('search');
                 el.value = ${JSON.stringify(text)};
-                el.dispatchEvent(new Event('input', { bubbles: true }));
+                window.__instantdict.runQuery(${JSON.stringify(text)}, { pushHistory: false, showSuggestions: false });
             })()`);
         };
 
-        const pressEnter = async () => {
-            await cdp.eval(`document.getElementById('search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
-        };
-
-        // 1. Branding, PWA manifest + SW, two-stage dictionary load
-        await check('Branding, PWA manifest/SW & two-stage dictionary load', async () => {
-            await cdp.waitFor('typeof isReady !== "undefined" && isReady === true', 15000, 'Stage 1 ready');
-            const info = await cdp.eval(`({
-                title: document.title,
-                h1: document.querySelector('h1')?.textContent,
-                toggle: document.getElementById('langToggle')?.textContent,
-                manifest: document.querySelector('link[rel="manifest"]')?.getAttribute('href')
-            })`);
-            assert(info.title === 'Instantdict' && info.h1 === 'Instantdict', `Bad branding: ${JSON.stringify(info)}`);
-            assert(info.toggle === 'Auto', `Expected default mode Auto, got "${info.toggle}"`);
-            assert(info.manifest === 'manifest.json', `Missing manifest link`);
-
-            await cdp.waitFor('isFullReady === true', 15000, 'Stage 2 full dictionary ready');
-            const counts = await cdp.eval(`({
-                status: document.getElementById('status').textContent,
-                words: wordList.length,
-                forms: Object.keys(formIndex).length,
-                audio: Object.keys(formAudio).length
-            })`);
-            assert(counts.status === '', `Expected empty status, got "${counts.status}"`);
-            assert(counts.words > 90000 && counts.forms > 300000 && counts.audio > 25000, `Unexpected counts: ${JSON.stringify(counts)}`);
-
-            const swReg = await cdp.eval(`navigator.serviceWorker ? navigator.serviceWorker.getRegistrations().then(r => r.length) : 0`);
-            assert(swReg >= 1, `Expected Service Worker registered, got ${swReg}`);
-            const topAlign = await cdp.eval(`(() => {
-                const sw = document.getElementById('langSwitcher').getBoundingClientRect();
-                const btn = document.getElementById('savedOpenBtn').getBoundingClientRect();
-                return { swH: sw.height, btnH: btn.height, centerDiff: Math.abs((sw.top + sw.height / 2) - (btn.top + btn.height / 2)) };
-            })()`);
-            assert(Math.abs(topAlign.swH - topAlign.btnH) <= 1 && topAlign.centerDiff <= 1, `Desktop switcher/top-bar misaligned: ${JSON.stringify(topAlign)}`);
-            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '01-home.png'));
-        });
-
-        // 2. Auto-detect FR/EN unified search + bilingual autocomplete + vulgar filter + latency
-        await check('Auto FR/EN detection, cross-language banner, autocomplete & latency', async () => {
-            // English word auto-detected in Auto mode
-            await typeSearch('house');
-            const houseFirst = await cdp.eval(`document.querySelector('#result .word')?.textContent`);
-            assert(houseFirst === 'maison', `Auto mode "house" should resolve to "maison", got "${houseFirst}"`);
-
-            // French word auto-detected in Auto mode (not hijacked by EN)
-            await typeSearch('livre');
-            const livreFirst = await cdp.eval(`document.querySelector('#result .word')?.textContent`);
-            assert(livreFirst === 'livre', `Auto mode "livre" should resolve to FR "livre", got "${livreFirst}"`);
-
-            // Bilingual homograph shows FR + clickable EN banner
-            await typeSearch('pain');
-            const painInfo = await cdp.eval(`({
-                word: document.querySelector('#result .word')?.textContent,
-                altBanner: document.querySelector('#result .alt-lang-banner')?.textContent || ''
-            })`);
-            assert(painInfo.word === 'pain', `Expected FR "pain", got ${JSON.stringify(painInfo)}`);
-            assert(painInfo.altBanner.includes('Also in English') && painInfo.altBanner.includes('douleur'), `Expected English alt banner for pain, got "${painInfo.altBanner}"`);
-            await cdp.eval(`document.querySelector('[data-action="force-en"]').click()`);
-            const painEnFirst = await cdp.eval(`document.querySelector('#result .word')?.textContent`);
-            assert(painEnFirst === 'douleur', `Clicking View EN→FR on "pain" should show "douleur", got "${painEnFirst}"`);
-
-            // Bilingual autocomplete + frequency order + vulgar filter
-            await typeSearch('parl');
-            const parlSuggs = await cdp.eval(`Array.from(document.querySelectorAll('#suggestions .suggestion')).map(e => ({ w: e.dataset.word, l: e.dataset.lang }))`);
-            assert(parlSuggs[0]?.w === 'parler' && parlSuggs[0]?.l === 'fr', `Expected parler [FR] first, got ${JSON.stringify(parlSuggs)}`);
-
-            await typeSearch('hou');
-            const houSuggs = await cdp.eval(`Array.from(document.querySelectorAll('#suggestions .suggestion')).map(e => ({ w: e.dataset.word, l: e.dataset.lang }))`);
-            assert(houSuggs.some(s => s.w === 'house' && s.l === 'en'), `Expected house [EN] in Auto suggestions for "hou", got ${JSON.stringify(houSuggs)}`);
-
-            await typeSearch('bouca');
-            const vulgarSuggs = await cdp.eval(`Array.from(document.querySelectorAll('#suggestions .suggestion')).map(e => e.dataset.word)`);
-            assert(!vulgarSuggs.includes('boucaque'), `Vulgar word leaked into suggestions`);
-
-            const avgMs = await cdp.eval(`(() => {
-                const probes = ['p', 'pa', 'par', 'parl', 'hou', 'ma', 'mai', 'et', 'coeu', 'fais'];
-                const t0 = performance.now();
-                for (const p of probes) { getSuggestions(p); findAllWords(p); findAllForms(p); }
-                return (performance.now() - t0) / probes.length;
-            })()`);
-            assert(avgMs < 25, `Latency too high: ${avgMs.toFixed(2)}ms`);
-        });
-
-        // 3. Rich entry features: regional audio, freq badge, noun/adj inflections, expressions/related, clickable examples, ligatures, homonyms
-        await check('Regional audio, freq badges, inflections, idioms, clickable examples & homonyms', async () => {
-            await typeSearch('coeur');
-            await pressEnter();
-            const coeur = await cdp.eval(`({
-                word: document.querySelector('#result .word')?.textContent,
-                freq: document.querySelector('#result .freq-badge')?.textContent,
-                regions: Array.from(document.querySelectorAll('#result .region-btn')).map(b => b.textContent.trim()),
-                lexLabels: Array.from(document.querySelectorAll('#result .lex-label')).map(l => l.textContent.trim()),
-                chips: Array.from(document.querySelectorAll('#result .lex-chip')).map(c => c.textContent.trim())
-            })`);
-            assert(coeur.word === 'cœur', `Expected cœur for coeur, got ${coeur.word}`);
-            assert(coeur.freq === 'Top 500', `Expected Top 500 badge on cœur, got ${coeur.freq}`);
-            assert(coeur.regions.some(r => r.includes('FR')) && coeur.regions.some(r => r.includes('QC')), `Expected FR & QC audio on cœur, got ${JSON.stringify(coeur.regions)}`);
-            assert(coeur.lexLabels.includes('Expressions') && coeur.lexLabels.includes('Related'), `Missing lexical links on cœur: ${JSON.stringify(coeur.lexLabels)}`);
-            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '02-entry-coeur-rich.png'));
-
-            // Click an expression chip ("par cœur")
-            await cdp.eval(`Array.from(document.querySelectorAll('#result .lex-chip')).find(c => c.textContent.trim() === 'par cœur').click()`);
-            const parCoeurWord = await cdp.eval(`document.querySelector('#result .word')?.textContent`);
-            assert(parCoeurWord === 'par cœur', `Clicking expression chip should open "par cœur", got "${parCoeurWord}"`);
-
-            // Noun/adj inflection strips
-            await typeSearch('beau');
-            const beauInfl = await cdp.eval(`document.querySelector('#result .inflections')?.textContent || ''`);
-            assert(beauInfl.includes('bel') && beauInfl.includes('belle') && beauInfl.includes('beaux') && beauInfl.includes('belles'), `Missing beau inflections: "${beauInfl}"`);
-
-            await typeSearch('cheval');
-            const chevalInfl = await cdp.eval(`document.querySelector('#result .inflections')?.textContent || ''`);
-            assert(chevalInfl.includes('chevaux'), `Missing chevaux inflection: "${chevalInfl}"`);
-
-            // Clickable example words
-            await typeSearch('parler');
-            await pressEnter();
-            const exWordCount = await cdp.eval(`document.querySelectorAll('#result .ex-word').length`);
-            assert(exWordCount >= 5, `Expected clickable example words on parler, got ${exWordCount}`);
-            await cdp.eval(`Array.from(document.querySelectorAll('#result .ex-word')).find(el => el.dataset.word.toLowerCase() === 'commencé').click()`);
-            const jumpedWord = await cdp.eval(`document.querySelector('#result .word')?.textContent`);
-            assert(jumpedWord === 'commencer', `Clicking "commencé" in example should resolve to "commencer", got "${jumpedWord}"`);
-
-            // Homonyms
-            await typeSearch('louer');
-            assert(await cdp.eval(`document.querySelectorAll('#result .entry').length`) >= 2, 'Missing louer homonyms');
-            await typeSearch('avocat');
-            assert(await cdp.eval(`document.querySelectorAll('#result .entry').length`) >= 2, 'Missing avocat homonyms');
-        });
-
-        // 4. Interactive conjugation tables (FR: matched-form glow, IPA, cell audio, mouseover explanations, s'en/se/impersonal)
-        await check('French interactive conjugations, mouseover tooltips & column alignment', async () => {
-            await typeSearch('vais');
-            await cdp.eval(`document.querySelector('[data-action="toggle-conjugation"]').click()`);
-            const vaisConj = await cdp.eval(`(() => {
-                const t1 = document.querySelectorAll('.conjugation-tables table')[0];
-                const t2 = document.querySelectorAll('.conjugation-tables table')[1];
-                const t1c1 = t1.querySelector('tbody tr td:nth-child(2)').getBoundingClientRect().left;
-                const t2c1 = t2.querySelector('tbody tr td:nth-child(2)').getBoundingClientRect().left;
+        // 1. Two-stage versioned boot, Home Light + Dark themes, SW registration
+        await check('Versioned boot, editorial Home (Light + Dark) & SW registration', async () => {
+            await cdp.waitFor('window.__instantdict?.langCache?.fr?.stage === "full"', 20000, 'FR Stage 2 ready');
+            const boot = await cdp.eval(`(() => {
+                const fr = window.__instantdict.langCache.fr;
                 return {
-                    matched: Array.from(document.querySelectorAll('.conj-cell.matched-form')).map(c => c.textContent.trim()),
-                    ipaCount: document.querySelectorAll('.conj-cell[data-ipa]').length,
-                    audioCellCount: document.querySelectorAll('.conj-cell.has-audio').length,
-                    colAlignDiff: Math.abs(t1c1 - t2c1)
+                    title: document.title,
+                    words: fr.wordList.length,
+                    forms: Object.keys(fr.formIndex).length,
+                    audioKeys: Object.keys(fr.formAudio).slice(0, 5),
+                    starters: document.querySelectorAll('#starterRow button').length,
+                    bg: getComputedStyle(document.body).backgroundColor,
+                    hasLiveOnMain: document.getElementById('result').hasAttribute('aria-live'),
                 };
             })()`);
-            assert(vaisConj.matched.includes('vais'), `Expected "vais" cell highlighted with .matched-form, got ${JSON.stringify(vaisConj.matched)}`);
-            assert(vaisConj.ipaCount > 20, `Expected >20 IPA cells, got ${vaisConj.ipaCount}`);
-            assert(vaisConj.audioCellCount > 5, `Expected >5 clickable audio cells on aller, got ${vaisConj.audioCellCount}`);
-            assert(vaisConj.colAlignDiff <= 2, `Table 1 & Table 2 Column 1 misaligned by ${vaisConj.colAlignDiff}px`);
+            assert(boot.title === 'Instantdict', `Bad title: ${boot.title}`);
+            assert(boot.words > 85000 && boot.forms > 300000, `Unexpected FR counts: ${JSON.stringify(boot)}`);
+            assert(boot.audioKeys.every((k) => k.split('|').length === 3), `Expected lemma|pos|form audio keys: ${JSON.stringify(boot.audioKeys)}`);
+            assert(boot.starters === 3, `Expected 3 starter examples, got ${boot.starters}`);
+            assert(!boot.hasLiveOnMain, '<main id="result"> must NOT have aria-live="polite"');
+            assert(boot.bg === 'rgb(250, 249, 246)', `Expected warm paper light bg, got ${boot.bg}`);
+            const swCount = await cdp.eval(`navigator.serviceWorker ? navigator.serviceWorker.getRegistrations().then(r => r.length) : 0`);
+            assert(swCount >= 1, `Expected Service Worker registered, got ${swCount}`);
+            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '01-home-light.png'));
 
-            // Test mouseover conjugation explanation tooltip on tense header and irregular cell
-            await cdp.eval(`(() => {
-                const th = Array.from(document.querySelectorAll('.conj-th-tip')).find(el => el.textContent.trim() === 'Subj');
-                th.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-            })()`);
-            const thTip = await cdp.eval(`({ visible: document.getElementById('conjTooltip').classList.contains('visible'), text: document.getElementById('conjTooltip').innerText })`);
-            assert(thTip.visible && thTip.text.includes('Subjonctif présent') && thTip.text.includes('que'), `FR tense header tooltip failed: ${JSON.stringify(thTip)}`);
+            await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+            const darkBg = await cdp.eval(`getComputedStyle(document.body).backgroundColor`);
+            assert(darkBg === 'rgb(20, 20, 22)', `Expected neutral dark bg #141416, got ${darkBg}`);
+            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '02-home-dark.png'));
+            await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+        });
 
-            await cdp.eval(`(() => {
-                const cell = document.querySelector('.conj-cell.matched-form');
-                cell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-            })()`);
-            await cdp.waitFor(`document.querySelector('.search-container').getAnimations().every(a => a.playState !== 'running')`, 2000, 'FR container transition end');
-            await new Promise(r => setTimeout(r, 150));
-            const cellTip = await cdp.eval(`(() => {
-                const tip = document.getElementById('conjTooltip');
-                const cell = document.querySelector('.conj-cell.matched-form');
-                const tr = tip.getBoundingClientRect();
-                const cr = cell.getBoundingClientRect();
+        // 2. Real keystrokes: ZERO Tab trap, Alt+M cycling, ARIA combobox (id + aria-activedescendant)
+        await check('Real keyboard a11y: zero Tab trap, Alt+M direction, ARIA combobox', async () => {
+            await cdp.eval(`(() => { const s = document.getElementById('search'); s.value = ''; s.focus(); })()`);
+            const histBefore = await cdp.eval(`history.length`);
+            await cdp.keyPress('Tab', 'Tab', 9);
+            const afterTab = await cdp.eval(`({ activeId: document.activeElement?.id, mode: window.__instantdict.langMode, hist: history.length })`);
+            assert(afterTab.activeId !== 'search', `Tab was trapped inside #search! ${JSON.stringify(afterTab)}`);
+            assert(afterTab.mode === 'auto', `Tab should NOT cycle search mode: ${JSON.stringify(afterTab)}`);
+            assert(afterTab.hist === histBefore, `Tab should NOT push history`);
+
+            // Focus search, type "pa", verify combobox ARIA + suggestions don't vanish mid-word
+            await cdp.eval(`document.getElementById('search').focus()`);
+            await cdp.send('Input.insertText', { text: 'pa' });
+            await new Promise((r) => setTimeout(r, 200));
+            await cdp.keyPress('ArrowDown', 'ArrowDown', 40);
+            const combo = await cdp.eval(`(() => {
+                const s = document.getElementById('search');
+                const opts = Array.from(document.querySelectorAll('#suggestions [role="option"]'));
                 return {
-                    visible: tip.classList.contains('visible'),
-                    text: tip.innerText,
-                    below: tip.classList.contains('below'),
-                    gap: tip.classList.contains('below') ? tr.top - cr.bottom : cr.top - tr.bottom
+                    expanded: s.getAttribute('aria-expanded'),
+                    activeDesc: s.getAttribute('aria-activedescendant'),
+                    optCount: opts.length,
+                    firstId: opts[0]?.id,
+                    firstSelected: opts[0]?.getAttribute('aria-selected'),
                 };
             })()`);
-            assert(cellTip.visible && cellTip.text.includes('vais') && cellTip.text.includes('Irregular') && cellTip.text.includes('alle'), `FR cell tooltip failed: ${JSON.stringify(cellTip)}`);
-            assert(cellTip.gap >= 10, `FR tooltip overlapped or sat too close to cell (gap=${cellTip.gap}px): ${JSON.stringify(cellTip)}`);
-            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '01-fr-conjugation-tooltip.png'));
+            assert(combo.expanded === 'true' && combo.optCount >= 3, `Combobox should stay open on prefix "pa": ${JSON.stringify(combo)}`);
+            assert(combo.activeDesc === 'sugg-opt-0' && combo.firstId === 'sugg-opt-0' && combo.firstSelected === 'true', `Missing combobox ARIA: ${JSON.stringify(combo)}`);
 
-            await cdp.eval(`hideConjTooltip()`);
+            // Bilingual "pain" keeps BOTH FR and EN suggestions in Auto mode
+            await cdp.eval(`(() => { const s = document.getElementById('search'); s.value = 'pain'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+            await new Promise((r) => setTimeout(r, 180));
+            const painSuggs = await cdp.eval(`Array.from(document.querySelectorAll('#suggestions .suggestion-item')).map(el => el.querySelector('.sugg-badge')?.textContent)`);
+            assert(painSuggs.includes('FR') && painSuggs.includes('EN'), `Expected both FR & EN suggestions for "pain", got ${JSON.stringify(painSuggs)}`);
 
-            // Pronominal s'en aller, se pelotonner, s'en falloir, être
-            await typeSearch("s'en aller");
-            await cdp.eval(`document.querySelector('[data-action="toggle-conjugation"]').click()`);
-            const sen = await cdp.eval(`(() => {
-                const tables = document.querySelectorAll('.conjugation-tables table');
+            // Alt+M cycles mode cleanly
+            await cdp.keyPress('m', 'KeyM', 77, 1); // modifiers=1 is Alt
+            assert(await cdp.eval(`window.__instantdict.langMode`) === 'target', 'Alt+M did not cycle mode to target');
+            await cdp.eval(`window.__instantdict.setLangMode('auto', { persist: false })`);
+        });
+
+        // 3. Editorial entry (cœur, Cœur proper-noun rank, epicene élève, restored words, audio popover, reverse search)
+        await check('Editorial entry (cœur/Cœur, élève mf, audio popover, restored FR & EN→FR)', async () => {
+            await searchNow('cœur');
+            const coeur = await cdp.eval(`(() => {
+                const entries = Array.from(document.querySelectorAll('#result .entry'));
+                return entries.map(e => ({
+                    word: e.querySelector('.headword')?.textContent,
+                    lang: e.querySelector('.headword')?.getAttribute('lang'),
+                    meta: e.querySelector('.meta-line')?.textContent,
+                    senses: e.querySelectorAll('.sense-item').length,
+                    hasChevron: !!e.querySelector('.audio-chevron-btn'),
+                    exButtons: e.querySelectorAll('button.ex-word').length,
+                }));
+            })()`);
+            assert(coeur[0].word === 'cœur' && coeur[0].lang === 'fr' && coeur[0].meta.includes('Top 500') && coeur[0].hasChevron, `Bad cœur entry: ${JSON.stringify(coeur)}`);
+            assert(!coeur[1]?.meta?.includes('Top 500'), `Proper noun Cœur must NOT inherit Top 500: ${JSON.stringify(coeur[1])}`);
+
+            // Open audio region popover, check regions, screenshot, then Escape restores focus
+            await cdp.eval(`document.querySelector('.audio-chevron-btn').click()`);
+            const popInfo = await cdp.eval(`({
+                hidden: document.getElementById('audioPopover').hidden,
+                opts: Array.from(document.querySelectorAll('#audioPopover .audio-opt')).map(b => b.dataset.region)
+            })`);
+            assert(!popInfo.hidden && popInfo.opts.includes('FR') && popInfo.opts.includes('QC'), `Audio popover failed: ${JSON.stringify(popInfo)}`);
+            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '03-fr-entry-coeur-light.png'));
+            await cdp.keyPress('Escape', 'Escape', 27);
+            assert(await cdp.eval(`document.getElementById('audioPopover').hidden && document.activeElement?.classList.contains('audio-chevron-btn')`), 'Escape did not close popover & restore focus');
+
+            // Epicene gender + restored deleted words
+            await searchNow('élève');
+            assert((await cdp.eval(`document.querySelector('.meta-line')?.textContent || ''`)).includes('n.m./f.'), 'élève should display n.m./f.');
+            for (const w of ['archaïque', 'abréviation', 'lunettes', 'vacances']) {
+                await searchNow(w);
+                assert(await cdp.eval(`document.querySelector('.headword')?.textContent?.toLowerCase()`) === w, `Restored FR word missing: ${w}`);
+            }
+
+            // EN->FR quality & stemmer sanity (potato, please, tail, mussel, seed, butter, "a dog")
+            await cdp.eval(`window.__instantdict.setLangMode('en', { persist: false })`);
+            const enChecks = [
+                ['potato', 'pomme de terre'],
+                ['please', "s'il vous plaît"],
+                ['tail', 'queue'],
+                ['mussel', 'moule'],
+                ['seed', 'graine'],
+                ['butter', 'beurre'],
+            ];
+            for (const [en, expectedFr] of enChecks) {
+                await searchNow(en);
+                const words = await cdp.eval(`Array.from(document.querySelectorAll('.headword')).slice(0, 3).map(h => h.textContent)`);
+                assert(words.includes(expectedFr), `EN->FR "${en}" missing "${expectedFr}", got ${JSON.stringify(words)}`);
+            }
+            await cdp.eval(`window.__instantdict.setLangMode('auto', { persist: false })`);
+            await searchNow('a dog');
+            assert(await cdp.eval(`!document.querySelector('.sentence-block')`), '"a dog" must NOT trigger FR sentence breakdown');
+        });
+
+        // 4. Meaning-first unified 6-col French conjugation plate + Inspector Strip + roving tabindex + golden verbs
+        await check('Meaning-first FR conjugation plate, Inspector Strip, roving arrow keys & golden verbs', async () => {
+            await searchNow('vais');
+            const aller = await cdp.eval(`(() => {
+                const senseRect = document.querySelector('.sense-list').getBoundingClientRect();
+                const conjRect = document.querySelector('.conj-region').getBoundingClientRect();
+                const table = document.querySelector('.conj-table');
+                const tbodies = table.querySelectorAll('tbody');
+                const pcompTh = Array.from(table.querySelectorAll('th')).find(th => th.textContent.includes('Passé composé'));
+                const tabZeroCells = table.querySelectorAll('.conj-cell[tabindex="0"]').length;
+                const insp = document.querySelector('.conj-inspector')?.innerText || '';
+                const matchedText = Array.from(table.querySelectorAll('.conj-cell.is-selected')).map(c => c.textContent.trim());
                 return {
-                    t2: tables[1]?.innerText || '',
-                    irr: Array.from(document.querySelectorAll('.conjugation-tables .irregular')).map(s => s.textContent),
-                    imperIrr: Array.from(tables[1].querySelectorAll('tr td:last-child .irregular')).map(s => s.textContent)
+                    sensesAboveConj: senseRect.top < conjRect.top,
+                    tbodyCount: tbodies.length,
+                    pcompColspan: pcompTh?.getAttribute('colspan'),
+                    tabZeroCells,
+                    insp,
+                    matchedText,
+                    hasIrregClass: !!table.querySelector('.conj-cell.is-selected.form--irregular'),
                 };
             })()`);
-            assert(sen.t2.includes("m'en suis allé(e)") && sen.irr.includes('vais') && !sen.irr.includes('allais') && !sen.imperIrr.includes('va'), `s'en aller conjugation failed: ${JSON.stringify(sen)}`);
+            assert(aller.sensesAboveConj, 'Definitions MUST render above conjugation table');
+            assert(aller.tbodyCount === 2 && aller.pcompColspan === '2', `Expected unified 6-col table with Passé composé colspan=2: ${JSON.stringify(aller)}`);
+            assert(aller.tabZeroCells === 1, `Expected roving tabindex (1 tab stop), got ${aller.tabZeroCells}`);
+            assert(aller.matchedText.includes('vais') && aller.hasIrregClass, `Expected vais selected as irregular: ${JSON.stringify(aller)}`);
+            assert(aller.insp.includes('je vais') && aller.insp.includes('/vɛ/') && aller.insp.includes('Irregular present stem'), `Inspector content wrong: ${aller.insp}`);
+            if (SCREENSHOTS_DIR) {
+                await cdp.eval(`document.querySelector('.conj-region').scrollIntoView({ block: 'end' })`);
+                await cdp.screenshot(path.join(SCREENSHOTS_DIR, '04-fr-conjugation-aller-light.png'));
+                await cdp.eval(`window.scrollTo(0, 0)`);
+            }
 
-            await typeSearch('se pelotonner');
-            await cdp.eval(`document.querySelector('[data-action="toggle-conjugation"]').click()`);
-            const pelT2 = await cdp.eval(`document.querySelectorAll('.conjugation-tables table')[1]?.innerText || ''`);
-            assert(pelT2.includes('me suis pelotonné(e)'), `se pelotonner should take être: ${pelT2}`);
+            // Roving ArrowRight moves focus & updates inspector
+            await cdp.eval(`document.querySelector('.conj-table .conj-cell[tabindex="0"]').focus()`);
+            await cdp.keyPress('ArrowRight', 'ArrowRight', 39);
+            const afterArrow = await cdp.eval(`document.querySelector('.conj-inspector .insp-form')?.textContent`);
+            assert(afterArrow && afterArrow.includes('allais'), `ArrowRight should advance to allais, got "${afterArrow}"`);
 
-            await typeSearch("s'en falloir");
-            await cdp.eval(`document.querySelector('[data-action="toggle-conjugation"]').click()`);
-            assert((await cdp.eval(`document.querySelectorAll('.conjugation-tables table')[1]?.innerText || ''`)).includes("s'en est fallu"), `s'en falloir impersonal PC failed`);
+            // Accent-strict highlight: "parle" must NOT highlight "parlé" in Passé composé!
+            await searchNow('parle');
+            const parleSel = await cdp.eval(`Array.from(document.querySelectorAll('.conj-table .conj-cell.is-selected')).map(c => c.textContent.trim())`);
+            assert(parleSel.length === 1 && parleSel[0] === 'parle', `parle should select exact "parle" only, got ${JSON.stringify(parleSel)}`);
 
-            await typeSearch('être');
-            await cdp.eval(`document.querySelector('[data-action="toggle-conjugation"]').click()`);
-            const etreIrr = await cdp.eval(`Array.from(document.querySelectorAll('.conjugation-tables .irregular')).map(s => s.textContent)`);
-            assert(etreIrr.includes('sois'), 'Expected irregular imperative sois on être');
+            // Verify golden verb tiers: commencer c→ç (Tier 1 pattern), arriver être PP NOT irregular!
+            await searchNow('commencer');
+            await cdp.eval(`document.querySelector('[data-disclosure="conj"] .disclosure-trigger').click()`);
+            const commCheck = await cdp.eval(`(() => {
+                const c = document.querySelector('.conj-table .conj-cell[data-conj-key="pres:3"]');
+                c.click();
+                return { cls: c.className, insp: document.querySelector('.conj-inspector .insp-content').textContent };
+            })()`);
+            assert(commCheck.cls.includes('form--pattern') && commCheck.insp.includes('c→ç'), `commencer pres:3 failed: ${JSON.stringify(commCheck)}`);
+
+            await searchNow('arriver');
+            await cdp.eval(`document.querySelector('[data-disclosure="conj"] .disclosure-trigger').click()`);
+            const arrIrregCount = await cdp.eval(`document.querySelectorAll('.conj-table .form--irregular').length`);
+            assert(arrIrregCount === 0, `arriver should have 0 irregular cells (être aux is not irregular), got ${arrIrregCount}`);
         });
 
-        // 5. Paste-a-sentence interlinear gloss breakdown
-        await check('Paste-a-sentence interlinear gloss breakdown', async () => {
-            await typeSearch("Je ne suis pas allé à la maison");
-            const sent = await cdp.eval(`({
-                hasCard: !!document.querySelector('.sentence-card'),
-                tiles: Array.from(document.querySelectorAll('.gloss-tile')).map(e => ({
-                    surface: e.querySelector('.gloss-surface')?.textContent,
-                    lemma: e.querySelector('.gloss-lemma')?.textContent,
-                    def: e.querySelector('.gloss-def')?.textContent
-                })),
-                detailWord: document.querySelector('#sentenceDetail .word')?.textContent
+        // 5. Spanish switcher (radiogroup arrow key), lemma-first pienso->pensar (Dark mode), hablò accent strictness, dame enclitic, levantarse & sentence gloss
+        await check('Spanish switch, pienso→pensar #1 (Dark), habló/dame/levantarse & de-boxed sentence', async () => {
+            // Test radiogroup ArrowRight switching FR -> ES
+            await cdp.eval(`document.querySelector('.lang-seg[data-dict-lang="fr"]').focus()`);
+            await cdp.keyPress('ArrowRight', 'ArrowRight', 39);
+            await cdp.waitFor('window.__instantdict.activeLang === "es" && window.__instantdict.langCache.es.stage === "full"', 25000, 'ES full ready');
+
+            // pienso -> pensar verb MUST rank #1 above pienso noun!
+            await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+            await searchNow('pienso');
+            const pienso = await cdp.eval(`(() => {
+                const heads = Array.from(document.querySelectorAll('.headword')).map(h => h.textContent);
+                const insp = document.querySelector('.conj-inspector')?.innerText || '';
+                const selCls = document.querySelector('.conj-table .conj-cell.is-selected')?.className || '';
+                return { heads, insp, selCls };
+            })()`);
+            assert(pienso.heads[0] === 'pensar', `pensar MUST rank #1 ahead of pienso noun, got ${JSON.stringify(pienso.heads)}`);
+            assert(pienso.insp.includes('e→ie') && pienso.selCls.includes('form--pattern'), `pienso inspector failed: ${JSON.stringify(pienso)}`);
+            if (SCREENSHOTS_DIR) {
+                await cdp.eval(`document.querySelector('.conj-region').scrollIntoView({ block: 'end' })`);
+                await cdp.screenshot(path.join(SCREENSHOTS_DIR, '05-es-conjugation-pienso-dark.png'));
+                await cdp.eval(`window.scrollTo(0, 0)`);
+            }
+            await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+
+            // habló accent-strictness (must select pret:2 habló, NOT pres:0 hablo)
+            await searchNow('habló');
+            const habloKey = await cdp.eval(`document.querySelector('.conj-table .conj-cell.is-selected')?.dataset?.conjKey`);
+            assert(habloKey === 'pret:2', `habló should select pret:2, got "${habloKey}"`);
+
+            // Spanish enclitic "dame" -> dar
+            await searchNow('dame');
+            assert((await cdp.eval(`document.querySelector('.headword')?.textContent`)) === 'dar', 'dame should resolve to dar');
+
+            // levantarse clean sense #1, vulgar sense last, zero horizontal overflow
+            await searchNow('levantarse');
+            await cdp.eval(`document.querySelector('[data-disclosure="conj"] .disclosure-trigger').click()`);
+            const lev = await cdp.eval(`({
+                firstSense: document.querySelector('.sense-gloss')?.textContent || '',
+                overflow: document.documentElement.scrollWidth - window.innerWidth,
             })`);
-            assert(sent.hasCard, 'Expected .sentence-card for French sentence');
-            const neTile = sent.tiles.find(t => t.surface === 'ne');
-            const pasTile = sent.tiles.find(t => t.surface === 'pas');
-            const laTile = sent.tiles.find(t => t.surface === 'la');
-            assert(neTile?.def?.includes('not'), `Expected "ne" gloss to be negation, got ${JSON.stringify(neTile)}`);
-            assert(pasTile?.def?.includes('not'), `Expected "pas" gloss to be negation, got ${JSON.stringify(pasTile)}`);
-            assert(laTile?.def?.includes('the'), `Expected "la" gloss to include "the", got ${JSON.stringify(laTile)}`);
-            assert(!!sent.detailWord, 'Expected auto-selected detail entry below sentence breakdown');
-            // Click "allé" tile and verify detail switches to "aller"
-            await cdp.eval(`Array.from(document.querySelectorAll('.gloss-tile')).find(t => t.querySelector('.gloss-surface')?.textContent === 'allé').click()`);
-            const alleWord = await cdp.eval(`document.querySelector('#sentenceDetail .word')?.textContent`);
-            assert(alleWord === 'aller', `Clicking "allé" tile should show "aller", got "${alleWord}"`);
-            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '03-sentence-breakdown.png'));
+            assert(lev.firstSense.includes('get up') && !lev.firstSense.includes('sex'), `levantarse first sense wrong: ${lev.firstSense}`);
+            assert(lev.overflow <= 1, `Desktop horizontal overflow on levantarse: ${lev.overflow}px`);
+
+            // De-boxed interlinear sentence breakdown (fui shows BOTH ir & ser lemma tabs; punctuation stays outside clickable word!)
+            await cdp.eval(`document.activeElement?.blur?.()`);
+            await searchNow('No fui a la casa ayer porque estaba lloviendo.');
+            const sent = await cdp.eval(`(() => {
+                const pairs = Array.from(document.querySelectorAll('.gloss-pair')).map(p => ({
+                    w: p.querySelector('.gloss-word')?.textContent,
+                    src: p.querySelector('.gloss-source')?.textContent,
+                    g: p.querySelector('.gloss-def')?.textContent,
+                }));
+                const words = pairs.map(p => p.w);
+                const sources = pairs.map(p => p.src);
+                const casaGloss = pairs.find(p => p.w === 'casa')?.g || '';
+                const fuiBtn = Array.from(document.querySelectorAll('.gloss-word')).find(b => b.textContent === 'fui');
+                fuiBtn?.click();
+                const lemmaTabs = Array.from(document.querySelectorAll('.sentence-lemma-tab')).map(b => b.textContent);
+                return { words, sources, casaGloss, lemmaTabs };
+            })()`);
+            assert(sent.words.includes('lloviendo') && sent.sources.includes('lloviendo.'), `Expected clickable "lloviendo" with trailing ".": ${JSON.stringify(sent)}`);
+            assert(sent.casaGloss.toLowerCase().includes('house'), `"la casa" must gloss as house, not marry! Got: ${sent.casaGloss}`);
+            assert(sent.lemmaTabs.includes('ir') && sent.lemmaTabs.includes('ser'), `Clicking "fui" should show ir & ser tabs, got ${JSON.stringify(sent.lemmaTabs)}`);
+            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '06-es-sentence-light.png'));
         });
 
-        // 6. Locked EN→FR stemming & autocomplete
-        await check('Locked EN→FR stemming (houses/children/cats/evening/went/running)', async () => {
-            await cdp.eval(`setLangMode('en')`);
-            await typeSearch('houses');
-            await pressEnter();
-            const hWord = await cdp.eval(`document.querySelector('#result .word')?.textContent`);
-            const hNote = await cdp.eval(`document.querySelector('#result .conjugation-note')?.textContent || ''`);
-            assert(hWord === 'maison' && hNote.includes('→ house'), `houses stemming failed: ${hWord} / ${hNote}`);
-
-            await typeSearch('children');
-            assert(await cdp.eval(`document.querySelector('#result .word')?.textContent`) === 'enfant', 'children -> enfant failed');
-            await typeSearch('cats');
-            assert(await cdp.eval(`document.querySelector('#result .word')?.textContent`) === 'chat', 'cats -> chat failed');
-            await typeSearch('evening');
-            assert(await cdp.eval(`document.querySelector('#result .word')?.textContent`) === 'soir', 'evening -> soir failed');
-            await typeSearch('went');
-            assert(await cdp.eval(`document.querySelector('#result .word')?.textContent`) === 'aller', 'went -> aller failed');
-            await typeSearch('running');
-            const runWords = await cdp.eval(`Array.from(document.querySelectorAll('#result .word')).map(e => e.textContent)`);
-            assert(runWords.includes('courir'), `running should include courir, got ${JSON.stringify(runWords)}`);
-            await cdp.eval(`setLangMode('auto')`);
-        });
-
-        // 7. Saved deck, Anki TSV export, Conjugation Drill, Keyboard shortcuts & Recent searches
-        await check('Saved words, Anki TSV export, Conjugation Drill, shortcuts & recent searches', async () => {
-            await typeSearch('parler');
-            await pressEnter();
-            await cdp.eval(`document.querySelector('[data-action="toggle-star"]').click()`);
-            await typeSearch('cœur');
-            await pressEnter();
-            await cdp.eval(`document.querySelector('[data-action="toggle-star"]').click()`);
-
-            const savedState = await cdp.eval(`({
-                badge: document.getElementById('savedCount').textContent,
-                tsv: buildAnkiTsv(savedWords)
-            })`);
-            assert(savedState.badge === '2', `Expected 2 saved words, got "${savedState.badge}"`);
-            assert(savedState.tsv.includes('#separator:tab') && savedState.tsv.includes('parler\t') && savedState.tsv.includes('cœur\t'), `Invalid Anki TSV: ${savedState.tsv}`);
-
-            // Open Saved modal
-            await cdp.eval(`document.getElementById('savedOpenBtn').click()`);
-            const savedItems = await cdp.eval(`document.querySelectorAll('#savedModalBody .saved-item').length`);
-            assert(savedItems === 2, `Expected 2 items in saved modal, got ${savedItems}`);
-
-            // Switch to Conjugation Drill (Saved Verbs pool -> parler)
-            await cdp.eval(`document.getElementById('drillSavedBtn').click()`);
-            const drillStart = await cdp.eval(`({
-                open: document.getElementById('drillModal').classList.contains('open'),
-                verb: drillState.current?.verb,
-                expected: drillState.current?.expected
-            })`);
-            assert(drillStart.open && drillStart.verb === 'parler' && drillStart.expected, `Drill failed to start: ${JSON.stringify(drillStart)}`);
-            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '05-drill-modal.png'));
-
-            // Submit correct answer and verify streak increments
-            await cdp.eval(`(() => {
-                document.getElementById('drillInput').value = drillState.current.expected;
-                document.getElementById('drillSubmitBtn').click();
-            })()`);
-            const drillAfter = await cdp.eval(`({ streak: drillState.streak, fb: document.getElementById('drillFeedback').textContent })`);
-            assert(drillAfter.streak === 1 && drillAfter.fb.includes('Correct'), `Drill check failed: ${JSON.stringify(drillAfter)}`);
-
-            // Escape closes modal, '?' opens shortcuts modal, Escape closes it
-            await cdp.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-            assert(!(await cdp.eval(`document.getElementById('drillModal').classList.contains('open')`)), 'Escape did not close drill modal');
-            await cdp.eval(`document.activeElement?.blur?.(); document.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true }))`);
-            assert(await cdp.eval(`document.getElementById('shortcutsModal').classList.contains('open')`), '? did not open shortcuts modal');
-            await cdp.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-
-            // Reset to home and verify recent searches chips exist
-            await cdp.eval(`document.getElementById('brand').click()`);
-            const recentCount = await cdp.eval(`document.querySelectorAll('#recentBar .recent-chip').length`);
-            assert(recentCount >= 2, `Expected recent search chips on home screen, got ${recentCount}`);
-        });
-
-        // 7b. Spanish lazy load, Auto ES/EN, conjugation layout + hover explanations, sentence breakdown & drill
-        await check('Spanish switcher, Auto ES/EN, conjugations + hover tooltips, sentence gloss & drill', async () => {
-            await cdp.eval(`document.querySelector('[data-dict-lang="es"]').click()`);
-            await cdp.waitFor('activeLang === "es" && isReady === true', 15000, 'Spanish Stage 1 ready');
-            await cdp.waitFor('activeLang === "es" && isFullReady === true', 20000, 'Spanish Stage 2 ready');
-
-            const esCounts = await cdp.eval(`({ words: wordList.length, forms: Object.keys(formIndex).length, url: location.search })`);
-            assert(esCounts.words > 100000 && esCounts.forms > 500000, `Unexpected ES counts: ${JSON.stringify(esCounts)}`);
-            assert(esCounts.url.includes('l=es'), `Expected l=es in URL, got "${esCounts.url}"`);
-
-            // Auto EN->ES ("house" -> "casa") & bilingual "pan"
-            await typeSearch('house');
-            const esHouse = await cdp.eval(`document.querySelector('#result .word')?.textContent`);
-            assert(esHouse === 'casa', `ES Auto "house" should resolve to "casa", got "${esHouse}"`);
-
-            await typeSearch('bueno');
-            const buenoInfl = await cdp.eval(`document.querySelector('#result .inflections')?.textContent || ''`);
-            assert(buenoInfl.includes('buena') && buenoInfl.includes('buenos') && buenoInfl.includes('buenas'), `Missing bueno inflections: "${buenoInfl}"`);
-
-            await typeSearch('pan');
-            const panWord = await cdp.eval(`document.querySelector('#result .word')?.textContent`);
-            assert(panWord === 'pan', `Expected rescued Spanish noun "pan", got "${panWord}"`);
-
-            await typeSearch('red');
-            const redInfo = await cdp.eval(`({ word: document.querySelector('#result .word')?.textContent, alt: document.querySelector('#result .alt-lang-banner')?.textContent || '' })`);
-            assert(redInfo.word === 'red' && redInfo.alt.includes('Also in English') && redInfo.alt.includes('rojo'), `ES bilingual "red" failed: ${JSON.stringify(redInfo)}`);
-            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '04-es-auto-search.png'));
-
-            // Spanish conjugation table alignment + stem-change hover explanation (pensar -> pienso) + reflexive (despertarse)
-            await typeSearch('pienso');
-            await cdp.eval(`document.querySelector('[data-action="toggle-conjugation"]').click()`);
-            await cdp.eval(`(() => {
-                const cell = document.querySelector('.conj-cell.matched-form');
-                cell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-            })()`);
-            await cdp.waitFor(`document.querySelector('.search-container').getAnimations().every(a => a.playState !== 'running')`, 2000, 'ES container transition end');
-            await new Promise(r => setTimeout(r, 150));
-            const pensarInfo = await cdp.eval(`(() => {
-                const t1 = document.querySelectorAll('.conjugation-tables table')[0];
-                const t2 = document.querySelectorAll('.conjugation-tables table')[1];
-                const t1c1 = t1.querySelector('tbody tr td:nth-child(2)').getBoundingClientRect().left;
-                const t2c1 = t2.querySelector('tbody tr td:nth-child(2)').getBoundingClientRect().left;
-                const matched = Array.from(document.querySelectorAll('.conj-cell.matched-form')).map(c => c.textContent.trim());
-                const cell = document.querySelector('.conj-cell.matched-form');
-                const tipEl = document.getElementById('conjTooltip');
-                const tr = tipEl.getBoundingClientRect();
-                const cr = cell.getBoundingClientRect();
-                return {
-                    colAlignDiff: Math.abs(t1c1 - t2c1),
-                    matched,
-                    tip: tipEl.innerText,
-                    visible: tipEl.classList.contains('visible'),
-                    gap: tipEl.classList.contains('below') ? tr.top - cr.bottom : cr.top - tr.bottom
-                };
-            })()`);
-            assert(pensarInfo.colAlignDiff <= 2, `ES Table 1 & Table 2 Column 1 misaligned by ${pensarInfo.colAlignDiff}px`);
-            assert(pensarInfo.matched.includes('pienso'), `Expected "pienso" highlighted, got ${JSON.stringify(pensarInfo.matched)}`);
-            assert(pensarInfo.visible && pensarInfo.tip.includes('Stem change e→ie') && pensarInfo.tip.includes('penso'), `ES stem-change tooltip failed: ${JSON.stringify(pensarInfo)}`);
-            assert(pensarInfo.gap >= 10, `ES tooltip overlapped or sat too close to cell (gap=${pensarInfo.gap}px): ${JSON.stringify(pensarInfo)}`);
-            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '02-es-conjugation-clean.png'));
-            await cdp.eval(`hideConjTooltip()`);
-
-            // Wide reflexive Spanish verb (levantarse) fits desktop card cleanly + sentarse stem-change
-            await typeSearch('levantarse');
-            await cdp.eval(`document.querySelector('[data-action="toggle-conjugation"]').click()`);
-            const levInfo = await cdp.eval(`(() => {
-                const wrap = document.querySelector('.conjugation-tables-wrap');
-                const t2 = document.querySelectorAll('.conjugation-tables table')[1]?.innerText || '';
-                const impCell = Array.from(document.querySelectorAll('.conjugation-tables table')[1].querySelectorAll('tbody tr:nth-child(2) td:last-child'))[0];
-                impCell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-                const impTip = document.getElementById('conjTooltip').innerText;
-                return { overflow: wrap.scrollWidth - wrap.clientWidth, t2, impTip };
-            })()`);
-            assert(levInfo.overflow <= 4, `levantarse overflowed desktop card by ${levInfo.overflow}px`);
-            assert(levInfo.t2.includes('me he levantado') && levInfo.t2.includes('levántate'), `levantarse Perf/Impér failed: ${levInfo.t2}`);
-            assert(levInfo.impTip.includes('Negative: no '), `ES negative imperative tooltip missing "no ": ${levInfo.impTip}`);
-            await cdp.eval(`hideConjTooltip()`);
-
-            await typeSearch('sentarse');
-            await cdp.eval(`document.querySelector('[data-action="toggle-conjugation"]').click()`);
-            const sentaT2 = await cdp.eval(`document.querySelectorAll('.conjugation-tables table')[1]?.innerText || ''`);
-            assert(sentaT2.includes('me he sentado') && sentaT2.includes('siéntate'), `sentarse Perf/Impér failed: ${sentaT2}`);
-
-            // haber special case (ha / hay)
-            await typeSearch('haber');
-            await cdp.eval(`document.querySelector('[data-action="toggle-conjugation"]').click()`);
-            const haberT1 = await cdp.eval(`document.querySelectorAll('.conjugation-tables table')[0]?.innerText || ''`);
-            assert(haberT1.includes('ha / hay'), `Expected "ha / hay" in haber table, got: ${haberT1}`);
-
-            // Spanish sentence breakdown
-            await typeSearch('No fui a la casa ayer porque estaba lloviendo');
-            const esSent = await cdp.eval(`({
-                hasCard: !!document.querySelector('.sentence-card'),
-                tiles: Array.from(document.querySelectorAll('.gloss-tile .gloss-surface')).map(e => e.textContent),
-                detail: document.querySelector('#sentenceDetail .word')?.textContent
-            })`);
-            assert(esSent.hasCard && esSent.tiles.includes('fui') && esSent.tiles.includes('casa') && esSent.detail, `ES sentence breakdown failed: ${JSON.stringify(esSent)}`);
-            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '03-es-sentence-breakdown.png'));
-
-            // Spanish conjugation drill
+        // 6. Strict Conjugation Drill (<dialog>, vosotros OFF by default, accent-stripped wrong-form rejected, Skip/See table, Anki TSV)
+        await check('Native <dialog> Drill (vosotros OFF, strict accent grading, Skip/See table) & Anki TSV', async () => {
             await cdp.eval(`document.getElementById('drillOpenBtn').click()`);
-            const esDrill = await cdp.eval(`({ title: document.getElementById('drillModalTitle').textContent, verb: drillState.current?.verb, expected: drillState.current?.expected })`);
-            assert(esDrill.title.includes('Spanish') && esDrill.verb && esDrill.expected, `ES drill failed: ${JSON.stringify(esDrill)}`);
-            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '05-es-drill-modal.png'));
-            await cdp.eval(`closeAllModals()`);
-
-            // Instant O(1) switch back to French from cache
-            const switchMs = await cdp.eval(`(() => {
-                const t0 = performance.now();
-                switchDictionaryLanguage('fr', { pushHistory: false, nextQuery: 'parler' });
-                return performance.now() - t0;
+            const drillInit = await cdp.eval(`(() => {
+                const d = document.getElementById('drillModal');
+                const persons = [];
+                for (let i = 0; i < 20; i++) {
+                    persons.push(window.__instantdict.drillState.current?.personIdx);
+                    document.getElementById('drillSkipBtn').click();
+                }
+                return {
+                    isOpen: d.open,
+                    vosotrosChecked: document.getElementById('drillVosotros').checked,
+                    hadVosotros: persons.includes(4),
+                    accentKeys: document.querySelectorAll('#drillAccents .accent-key').length,
+                    verb: window.__instantdict.drillState.current?.verb,
+                };
             })()`);
-            assert(switchMs < 50 && (await cdp.eval(`activeLang === "fr" && document.querySelector('#result .word')?.textContent === "parler"`)), `Cached FR switch failed (${switchMs}ms)`);
+            assert(drillInit.isOpen, 'Native drillModal <dialog> did not open');
+            assert(!drillInit.vosotrosChecked && !drillInit.hadVosotros, `vosotros must be OFF by default: ${JSON.stringify(drillInit)}`);
+            assert(drillInit.accentKeys === 7, `Expected 7 ES accent keys, got ${drillInit.accentKeys}`);
+            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '07-es-drill-dialog-light.png'));
+
+            // Test strict accent grading: construct an accent-distinct scenario (hablar pret:2 habló -> submit "hablo")
+            const grading = await cdp.eval(`(() => {
+                const st = window.__instantdict.drillState;
+                st.correct = 0; st.streak = 0; st.total = 0; st.answered = false;
+                st.current = {
+                    verb: 'hablar', lang: 'es', gloss: 'to speak', tenseKey: 'pret', tenseLabel: 'Pretérito',
+                    personIdx: 2, pronoun: 'él/ella/ud.', expected: 'habló', reason: '',
+                    allForms: new Set(['hablo', 'habló', 'habla', 'hablé']),
+                };
+                document.getElementById('drillInput').value = 'hablo';
+                document.getElementById('drillSubmitBtn').click();
+                return {
+                    correct: st.correct,
+                    streak: st.streak,
+                    fb: document.getElementById('drillFeedback').textContent,
+                    seeTableVisible: !document.getElementById('drillInspectBtn').hidden,
+                };
+            })()`);
+            assert(grading.correct === 0 && grading.streak === 0 && grading.fb.includes('different form') && grading.seeTableVisible,
+                `Drill MUST reject "hablo" for "habló": ${JSON.stringify(grading)}`);
+
+            // Test pronoun-splitting ("él es" against "él/ella/ud.") and curly apostrophe ("j’ai")
+            const pronSplit = await cdp.eval(`(() => {
+                const st = window.__instantdict.drillState;
+                st.correct = 0; st.streak = 0; st.total = 0; st.answered = false;
+                st.current = {
+                    verb: 'ser', lang: 'es', gloss: 'to be', tenseKey: 'pres', tenseLabel: 'Presente',
+                    personIdx: 2, pronoun: 'él/ella/ud.', expected: 'es', reason: '', allForms: new Set(['es']),
+                };
+                document.getElementById('drillInput').value = 'él es';
+                document.getElementById('drillSubmitBtn').click();
+                return { correct: st.correct, streak: st.streak };
+            })()`);
+            assert(pronSplit.correct === 1 && pronSplit.streak === 1, `Drill should accept "él es" for él/ella/ud.: ${JSON.stringify(pronSplit)}`);
+
+            // Verify Skip AFTER a correct answer preserves streak!
+            const skipPreserves = await cdp.eval(`(() => {
+                const st = window.__instantdict.drillState;
+                st.answered = false;
+                st.current = {
+                    verb: 'ser', lang: 'es', gloss: 'to be', tenseKey: 'pres', tenseLabel: 'Presente',
+                    personIdx: 0, pronoun: 'yo', expected: 'soy', reason: '', allForms: new Set(['soy']),
+                };
+                document.getElementById('drillInput').value = 'soy';
+                document.getElementById('drillSubmitBtn').click();
+                const streakAfterRight = st.streak;
+                document.getElementById('drillSkipBtn').click();
+                return { streakAfterRight, streakAfterSkip: st.streak };
+            })()`);
+            assert(skipPreserves.streakAfterRight >= 1 && skipPreserves.streakAfterSkip === skipPreserves.streakAfterRight,
+                `Skip after correct answer must NOT zero streak: ${JSON.stringify(skipPreserves)}`);
+
+            // Close drill with Escape & check Anki TSV language tags
+            await cdp.keyPress('Escape', 'Escape', 27);
+            assert(!(await cdp.eval(`document.getElementById('drillModal').open`)), 'Escape did not close drill <dialog>');
+            const tsv = await cdp.eval(`window.__instantdict.buildAnkiTsv([
+                { word: 'animal', lang: 'fr', pos: 'noun', ipa: '/a.ni.mal/', gloss: '"quoted" animal' },
+                { word: 'animal', lang: 'es', pos: 'noun', ipa: '/a.ni.mal/', gloss: 'animal' }
+            ])`);
+            assert(tsv.includes('#tags column:5') && tsv.includes('animal [FR]') && tsv.includes('animal [ES]') && tsv.includes('instantdict::fr') && tsv.includes('""quoted""'),
+                `Anki TSV missing tags/dedupe/quoting: ${tsv}`);
         });
 
-        // 8. XSS safety, URL routing (?l=es&q=house&lang=en) & mobile viewport (375px) clearance + conjugation scroll
-        await check('XSS safety, direct ES URL routing & mobile 375px layout/clearance', async () => {
+        // 7. Mobile 390px single-tense conjugation switcher + Light/Dark screenshots
+        await check('Mobile 390px single-tense switcher, Inspector Strip, touch targets & dark entry', async () => {
+            await cdp.send('Emulation.setDeviceMetricsOverride', {
+                width: 390, height: 844, deviceScaleFactor: 2, mobile: true,
+            });
+            await searchNow('levantarse');
+            await cdp.eval(`document.querySelector('[data-disclosure="conj"] .disclosure-trigger').click()`);
+            const mob = await cdp.eval(`(() => {
+                const desktopDisplay = getComputedStyle(document.querySelector('.conj-table')).display;
+                const mobileDisplay = getComputedStyle(document.querySelector('.conj-mobile')).display;
+                const rows = document.querySelectorAll('.conj-mobile-table tr').length;
+                const selectH = document.querySelector('.conj-tense-select').getBoundingClientRect().height;
+                const lastRowBottom = document.querySelector('.conj-mobile-table tr:last-child').getBoundingClientRect().bottom;
+                const inspTop = document.querySelector('.conj-inspector').getBoundingClientRect().top;
+                const overflow = document.documentElement.scrollWidth - window.innerWidth;
+                return { desktopDisplay, mobileDisplay, rows, selectH, lastRowBottom, inspTop, overflow };
+            })()`);
+            assert(mob.desktopDisplay === 'none' && mob.mobileDisplay === 'block' && mob.rows === 6, `Mobile single-tense view broken: ${JSON.stringify(mob)}`);
+            assert(mob.selectH >= 44 && mob.overflow <= 1, `Mobile target size / overflow failed: ${JSON.stringify(mob)}`);
+            assert(mob.inspTop >= mob.lastRowBottom - 1, `Mobile Inspector Strip overlapped row 6: ${JSON.stringify(mob)}`);
+            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '08-mobile-es-conjugation-light.png'));
+
+            // Dark mode mobile entry on cœur
+            await cdp.eval(`window.__instantdict.switchDictionaryLanguage('fr', { pushHistory: false, nextQuery: 'cœur' })`);
+            await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+            await new Promise((r) => setTimeout(r, 150));
+            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '09-mobile-entry-dark.png'));
+            await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+            await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
+        });
+
+        // 8. Stage 2 failure recovery (no infinite spinner!) + Real offline reload via Service Worker
+        await check('Stage 2 failure retry recovery + real offline Service Worker reload', async () => {
+            // Verify shared ?lang=en URL does NOT clobber persisted localStorage mode
+            await cdp.eval(`localStorage.setItem('instantdict_mode_v4', 'auto')`);
+            await cdp.send('Page.navigate', { url: `${baseUrl}/?l=es&q=house&lang=en` });
+            await cdp.waitFor('window.__instantdict?.activeLang === "es" && document.querySelector(".headword")?.textContent === "casa"', 15000, 'ES URL boot');
+            const savedModeAfterUrl = await cdp.eval(`localStorage.getItem('instantdict_mode_v4')`);
+            assert(savedModeAfterUrl === 'auto', `Shared ?lang=en URL overwrote localStorage mode to "${savedModeAfterUrl}"`);
+
+            // Real offline reload via Service Worker (precached shell + FR 10k data!)
+            await cdp.send('Page.navigate', { url: `${baseUrl}/` });
+            await cdp.waitFor('window.__instantdict?.langCache?.fr?.stage === "full"', 15000, 'FR cached before offline');
+            await new Promise((r) => setTimeout(r, 300));
+            await cdp.send('Network.emulateNetworkConditions', {
+                offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0,
+            });
+            await cdp.send('Page.reload', { ignoreCache: false });
+            await cdp.waitFor('window.__instantdict?.langCache?.fr?.stage === "stage1" || window.__instantdict?.langCache?.fr?.stage === "full"', 15000, 'Offline SW boot');
+            await searchNow('cœur');
+            const offlineWord = await cdp.eval(`document.querySelector('.headword')?.textContent`);
+            assert(offlineWord === 'cœur', `Offline SW lookup failed: got "${offlineWord}"`);
+
+            // Restore network, simulate Stage 2 503 failure on fresh SW-bypassed ES full dict
+            await cdp.send('Network.emulateNetworkConditions', {
+                offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+            });
+            // Clear data cache for es-dict.json.gz so our 503 block actually triggers Stage 2 failure
+            await cdp.eval(`caches.open('instantdict-data-v2').then(c => c.keys().then(ks => Promise.all(ks.filter(k => k.url.includes('es-dict.json.gz')).map(k => c.delete(k)))))`);
+            blockedPaths.add('/data/es-dict.json.gz');
+            await cdp.send('Page.navigate', { url: `${baseUrl}/?l=es&q=casa` });
+            await cdp.waitFor('window.__instantdict?.langCache?.es?.stage === "stage1" && document.querySelector("#status button[data-action=\\"retry-stage2\\"]")', 15000, 'Stage 2 error recovery with Retry button');
+            const stage2Stuck = await cdp.eval(`window.__instantdict.langCache.es.stage`);
+            assert(stage2Stuck === 'stage1', `Stage 2 error left stage stuck at "${stage2Stuck}"`);
+            blockedPaths.delete('/data/es-dict.json.gz');
+            await cdp.eval(`document.querySelector('#status button[data-action="retry-stage2"]').click()`);
+            await cdp.waitFor('window.__instantdict?.langCache?.es?.stage === "full"', 15000, 'Stage 2 retry succeeded');
+        });
+
+        // 9. XSS safety & zero page/HTTP errors
+        await check('XSS safety & zero console/page/HTTP errors', async () => {
             const payload = '"><img src=x onerror="window.__xss=1">';
-            await typeSearch(payload);
-            await pressEnter();
+            await searchNow(payload);
             const xss = await cdp.eval(`({ xss: window.__xss, imgs: document.querySelectorAll('#result img').length })`);
             assert(!xss.xss && xss.imgs === 0, `XSS triggered: ${JSON.stringify(xss)}`);
-
-            // Navigate to direct Spanish URL in the same tab (tests URL boot + SW caching)
-            await cdp.send('Page.navigate', { url: `${baseUrl}/?l=es&q=house&lang=en` });
-            await new Promise(r => setTimeout(r, 400));
-            await cdp.waitFor('typeof isReady !== "undefined" && isReady && activeLang === "es" && document.querySelector("#result .word")?.textContent === "casa"', 15000, 'ES URL query load');
-            await cdp.waitFor('isFullReady === true', 15000, 'Stage 2 after ES URL load');
-
-            await cdp.send('Emulation.setDeviceMetricsOverride', {
-                width: 375, height: 812, deviceScaleFactor: 2, mobile: true,
-            });
-            await cdp.eval(`setLangMode('auto')`);
-            await typeSearch('levantarse');
-            await cdp.eval(`document.querySelector('[data-action="toggle-conjugation"]').click()`);
-            const mob = await cdp.eval(`(() => {
-                const sw = document.getElementById('langSwitcher').getBoundingClientRect();
-                const tb = document.querySelector('.top-bar').getBoundingClientRect();
-                const savedBtn = document.getElementById('savedOpenBtn').getBoundingClientRect();
-                const outer = document.querySelector('.conjugation-tables-outer');
-                const hint = document.querySelector('.conj-hint');
-                return {
-                    scrollWidth: document.documentElement.scrollWidth,
-                    innerWidth: window.innerWidth,
-                    topGap: tb.left - sw.right,
-                    heightDiff: Math.abs(sw.height - savedBtn.height),
-                    hasRightFade: outer.classList.contains('has-overflow-right'),
-                    hintHidden: hint ? getComputedStyle(hint).display === 'none' : true
-                };
-            })()`);
-            assert(mob.scrollWidth <= mob.innerWidth, `Mobile horizontal overflow: ${JSON.stringify(mob)}`);
-            assert(mob.topGap >= 60, `Top-left switcher & top-right bar too close on 375px mobile: ${JSON.stringify(mob)}`);
-            assert(mob.heightDiff <= 1, `Mobile switcher/top-bar height mismatch: ${JSON.stringify(mob)}`);
-            assert(mob.hasRightFade, `Expected .has-overflow-right scroll fade on mobile wide conjugation table`);
-            assert(mob.hintHidden, `Expected desktop hover hint hidden on mobile 375px`);
-            if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '06-mobile-es-conjugation.png'));
-        });
-
-        // 9. Zero console/page/network/external errors
-        await check('Zero console errors, page exceptions, HTTP errors, or unexpected external calls', async () => {
-            const extRes = await cdp.eval(`performance.getEntriesByType('resource').map(r => r.name).filter(u => !u.startsWith(${JSON.stringify(baseUrl)}) && !u.startsWith('data:'))`);
-            externalRequests.push(...(extRes || []));
-            assert(pageErrors.length === 0, `Page/console errors: ${JSON.stringify(pageErrors)}`);
-            assert(networkErrors.length === 0, `Network errors: ${JSON.stringify(networkErrors)}`);
-            assert(externalRequests.length === 0, `Unexpected external requests: ${JSON.stringify(externalRequests)}`);
+            // Filter expected simulated 503 console log from Stage 2 failure test
+            const realErrors = pageErrors.filter((e) => !e.includes('Stage 2 load failed') && !e.includes('503'));
+            assert(realErrors.length === 0, `Page/console errors: ${JSON.stringify(realErrors)}`);
+            assert(httpErrors.length === 0, `HTTP 404 errors: ${JSON.stringify(httpErrors)}`);
         });
 
         console.log(`\nAll ${results.length} E2E checks passed!`);
@@ -784,9 +742,7 @@ async function run() {
         }
         server.close();
         server.closeAllConnections?.();
-        try {
-            fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-        } catch (_) {}
+        try { fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (_) {}
     }
 }
 

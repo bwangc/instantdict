@@ -1,0 +1,75 @@
+{
+  "schema_version": 2,
+  "fr": {
+    "version": "d1efa62a",
+    "data_version": "ea3d788b",
+    "files": {
+      "dict": {
+        "path": "data/fr-dict.json.gz",
+        "hash": "bafb5a76",
+        "bytes": 10547322
+      },
+      "forms": {
+        "path": "data/fr-forms.json.gz",
+        "hash": "1221c868",
+        "bytes": 1285296
+      },
+      "formAudio": {
+        "path": "data/fr-form-audio.json.gz",
+        "hash": "40bc6efe",
+        "bytes": 468274
+      },
+      "dict10k": {
+        "path": "data/fr-10k.json.gz",
+        "hash": "044c8327",
+        "bytes": 2667158
+      },
+      "forms10k": {
+        "path": "data/fr-10k-forms.json.gz",
+        "hash": "66ca9a31",
+        "bytes": 304739
+      },
+      "reverse": {
+        "path": "data/en-fr.json.gz",
+        "hash": "db32541d",
+        "bytes": 904164
+      }
+    }
+  },
+  "es": {
+    "version": "36ec1c48",
+    "data_version": "f601ad2a",
+    "files": {
+      "dict": {
+        "path": "data/es-dict.json.gz",
+        "hash": "e94a7d9c",
+        "bytes": 12057317
+      },
+      "forms": {
+        "path": "data/es-forms.json.gz",
+        "hash": "1175c71e",
+        "bytes": 2213637
+      },
+      "formAudio": {
+        "path": "data/es-form-audio.json.gz",
+        "hash": "a803b1f7",
+        "bytes": 276
+      },
+      "dict10k": {
+        "path": "data/es-10k.json.gz",
+        "hash": "566d4411",
+        "bytes": 2532869
+      },
+      "forms10k": {
+        "path": "data/es-10k-forms.json.gz",
+        "hash": "57c8bcfc",
+        "bytes": 438263
+      },
+      "reverse": {
+        "path": "data/en-es.json.gz",
+        "hash": "9053f3c7",
+        "bytes": 1002377
+      }
+    }
+  }
+}

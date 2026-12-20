@@ -1,18 +1,18 @@
 {
-  "name": "Instantdict — French ↔ English Dictionary",
+  "name": "Instantdict — French & Spanish Dictionary",
   "short_name": "Instantdict",
-  "description": "Fast, offline-capable French ↔ English dictionary with smart irregular verb conjugations, audio, and sentence glossing.",
+  "description": "Fast, offline-capable French & Spanish ↔ English dictionary with smart verb conjugations, regional audio, idioms, and sentence glossing.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#1a1a2e",
-  "theme_color": "#1a1a2e",
+  "background_color": "#faf9f6",
+  "theme_color": "#faf9f6",
   "icons": [
     {
       "src": "icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }

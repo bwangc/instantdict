@@ -79,14 +79,15 @@ Exclusions (no start match bonus):
 
 ## Files
 
-- `kaikki-processing-scripts/build_web_assets.py` - Unified builder for all compressed `web/data/<lang>-*.json.gz` assets (`fr`, `es`)
-- `kaikki-processing-scripts/build_database.py` - Frequency-ordered Wiktionary dictionary builder (with French & Spanish filters, reflexive `-se` synthesis, clitic filtering)
-- `kaikki-processing-scripts/build_en_fr_index.py` - Reverse EN→target scoring algorithm (`fr` default, `--lang es` for Spanish)
-- `kaikki-processing-scripts/test_en_fr.py` - EN→FR quality regression test suite (8/8 checks)
-- `kaikki-processing-scripts/test_en_es.py` - EN→ES quality & asset integrity regression test suite (10/10 checks)
-- `kaikki-processing-scripts/verify_web.mjs` - Headless Chromium E2E verification suite (10/10 FR + ES desktop & mobile checks)
-- `web/index.html`, `web/styles.css`, `web/app.js`, `web/sw.js` - Instantdict PWA frontend (lazy multi-language `FR | ES`, two-stage loading, Auto/target/EN search, interactive conjugations with mouseover explanations, sentence gloss, drill, saved deck & Anki TSV export)
-- `web/data/*.json.gz` - Compressed frontend assets (FR ~3.4 MB Stage 1 / ~14.4 MB total; ES lazy-loaded ~3.7 MB Stage 1 / ~17.3 MB total)
+- `kaikki-processing-scripts/build_web_assets.py` - Unified builder for all compressed `web/data/<lang>-*.json.gz` assets (`fr`, `es`) + content-hashed `web/data/manifest.json` (`schema_version: 2`)
+- `kaikki-processing-scripts/build_database.py` - Pipeline Truth Contract v2 dictionary builder (pre-sorted senses, display tag whitelist, epicene `mf` gender, explicit lemma `rank`, precomputed 3-tier verb `irr` & `irr_tenses`, zero numeric keys)
+- `kaikki-processing-scripts/build_en_fr_index.py` - Reverse EN→target scoring algorithm (`fr` default, `--lang es` for Spanish, 3+ word phrases, per-sense vulgar demotion)
+- `kaikki-processing-scripts/golden_gate.py` - 9-suite build/regression gate blocking silent word deletions, homograph audio leaks, numeric keys, gender/ranking regressions, and irregularity bugs
+- `kaikki-processing-scripts/test_en_fr.py` - EN→FR quality & FR asset integrity regression test suite (10/10 suites)
+- `kaikki-processing-scripts/test_en_es.py` - EN→ES quality & ES asset integrity regression test suite (10/10 suites)
+- `kaikki-processing-scripts/verify_web.mjs` - Headless Chromium E2E suite (9/9 checks: real keystrokes, WCAG a11y, meaning-first editorial layout, unified 6-col conjugation plate + Inspector Strip, strict drill, Stage 2 failure retry, real offline SW reload)
+- `web/index.html`, `web/styles.css`, `web/app.js`, `web/sw.js`, `web/manifest.json`, `web/icon.svg` - Instantdict v4 editorial PWA (warm paper Light + neutral Dark, deep petrol + burnt sienna palette, unified conjugation plate + Inspector Strip, mobile single-tense switcher, native `<dialog>` modals, split SW shell/data caches)
+- `.github/workflows/deploy-pages.yml` - CI-gated Pages deployment (`verify` job running all Python + Playwright E2E suites before `deploy`)
 
 ## How to Build & Test
 

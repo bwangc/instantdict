@@ -1,4 +1,6 @@
-const CACHE_NAME = 'instantdict-v3';
+const SHELL_CACHE = 'instantdict-shell-v4';
+const DATA_CACHE = 'instantdict-data-v2';
+
 const SHELL_ASSETS = [
     './',
     './index.html',
@@ -8,18 +10,69 @@ const SHELL_ASSETS = [
     './icon.svg',
 ];
 
+function fetchWithTimeout(request, timeoutMs = 3000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    return fetch(request, { signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
+async function precacheCoreDictionary(dataCache) {
+    try {
+        const res = await fetchWithTimeout('./data/manifest.json', 5000);
+        if (!res.ok) return;
+        await dataCache.put('./data/manifest.json', res.clone());
+        const manifest = await res.json();
+        const frFiles = manifest?.fr?.files || manifest?.languages?.fr?.files;
+        if (!frFiles) return;
+        const stage1Keys = ['dict10k', 'forms10k', 'reverse'];
+        const urls = stage1Keys
+            .map((k) => frFiles[k])
+            .filter(Boolean)
+            .map((f) => `./${f.path}?v=${f.hash}`);
+        await Promise.all(
+            urls.map(async (u) => {
+                const existing = await dataCache.match(u);
+                if (existing) return;
+                const r = await fetch(u);
+                if (r.ok) await dataCache.put(u, r);
+            })
+        );
+    } catch (_) {
+        // Offline install or slow network; app still loads shell and retries lazily.
+    }
+}
+
+async function pruneOldDataVersions(dataCache, pathname, keepUrl) {
+    const keys = await dataCache.keys();
+    await Promise.all(
+        keys
+            .filter((req) => {
+                const u = new URL(req.url);
+                return u.pathname === pathname && req.url !== keepUrl;
+            })
+            .map((req) => dataCache.delete(req))
+    );
+}
+
 self.addEventListener('install', (event) => {
     event.waitUntil(
-        caches.open(CACHE_NAME)
-            .then((cache) => cache.addAll(SHELL_ASSETS))
-            .then(() => self.skipWaiting())
+        Promise.all([
+            caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS)),
+            caches.open(DATA_CACHE).then((cache) => precacheCoreDictionary(cache)),
+        ]).then(() => self.skipWaiting())
     );
 });
 
 self.addEventListener('activate', (event) => {
     event.waitUntil(
         caches.keys()
-            .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+            .then((keys) =>
+                Promise.all(
+                    keys
+                        .filter((k) => k !== SHELL_CACHE && k !== DATA_CACHE)
+                        .map((k) => caches.delete(k))
+                )
+            )
             .then(() => self.clients.claim())
     );
 });
@@ -29,30 +82,85 @@ self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
     if (url.origin !== self.location.origin) return;
 
-    // Dictionary .json.gz assets (FR, ES, etc.): cache-first lazily for instant offline loads
-    if (url.pathname.endsWith('.json.gz')) {
+    // Data manifest: network-first with 2.5s timeout so version updates land promptly without stalling offline
+    if (url.pathname.endsWith('/data/manifest.json')) {
         event.respondWith(
-            caches.open(CACHE_NAME).then(async (cache) => {
-                const cached = await cache.match(event.request);
-                if (cached) return cached;
-                const res = await fetch(event.request);
-                if (res.ok) cache.put(event.request, res.clone());
-                return res;
+            caches.open(DATA_CACHE).then(async (cache) => {
+                try {
+                    const res = await fetchWithTimeout(event.request, 2500);
+                    if (res.ok) cache.put('./data/manifest.json', res.clone());
+                    return res;
+                } catch (_) {
+                    const cached = await cache.match('./data/manifest.json');
+                    if (cached) return cached;
+                    return new Response('Offline', { status: 503 });
+                }
             })
         );
         return;
     }
 
-    // App shell (HTML/CSS/JS): network-first with cache fallback for offline resilience
-    event.respondWith(
-        fetch(event.request)
-            .then((res) => {
-                if (res.ok) {
-                    const copy = res.clone();
-                    caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+    // Versioned dictionary .json.gz assets: cache-first in dedicated DATA_CACHE (survives shell updates)
+    if (url.pathname.endsWith('.json.gz')) {
+        event.respondWith(
+            caches.open(DATA_CACHE).then(async (cache) => {
+                const cached = await cache.match(event.request);
+                if (cached) return cached;
+                try {
+                    const res = await fetch(event.request);
+                    if (res.ok) {
+                        await cache.put(event.request, res.clone());
+                        pruneOldDataVersions(cache, url.pathname, event.request.url);
+                    }
+                    return res;
+                } catch (_) {
+                    // Fallback: match same pathname with any previous cached hash when offline
+                    const fallback = await cache.match(event.request, { ignoreSearch: true });
+                    if (fallback) return fallback;
+                    return new Response('Offline', { status: 503 });
                 }
-                return res;
             })
-            .catch(() => caches.match(event.request).then((m) => m || caches.match('./index.html')))
+        );
+        return;
+    }
+
+    // Navigation requests (?l=es&q=...): map cleanly to ./index.html (no per-query cache pollution)
+    if (event.request.mode === 'navigate') {
+        event.respondWith(
+            caches.open(SHELL_CACHE).then(async (cache) => {
+                const cached = await cache.match('./index.html');
+                const networkUpdate = fetchWithTimeout('./index.html', 2500)
+                    .then((res) => {
+                        if (res.ok) cache.put('./index.html', res.clone());
+                        return res;
+                    })
+                    .catch(() => null);
+                if (cached) {
+                    event.waitUntil(networkUpdate);
+                    return cached;
+                }
+                return (await networkUpdate) || new Response('Offline', { status: 503 });
+            })
+        );
+        return;
+    }
+
+    // Static app shell assets (CSS, JS, manifest, icon): stale-while-revalidate for instant startup
+    event.respondWith(
+        caches.open(SHELL_CACHE).then(async (cache) => {
+            const cacheKey = new URL(url.pathname, self.location.origin).toString();
+            const cached = await cache.match(cacheKey);
+            const networkUpdate = fetchWithTimeout(event.request, 3000)
+                .then((res) => {
+                    if (res.ok) cache.put(cacheKey, res.clone());
+                    return res;
+                })
+                .catch(() => null);
+            if (cached) {
+                event.waitUntil(networkUpdate);
+                return cached;
+            }
+            return (await networkUpdate) || new Response('Offline', { status: 503 });
+        })
     );
 });

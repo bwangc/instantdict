@@ -1,302 +1,365 @@
-// Instantdict — Fast offline-capable multi-language dictionary (French & Spanish <-> English)
+// Instantdict v4 — Editorial FR/ES ↔ EN offline dictionary PWA
+// Consumes Pipeline Truth Contract v2 (pre-sorted senses, explicit rank, mf gender,
+// precomputed 3-tier verb irregularity, lemma|pos|form audio, versioned manifest).
 
-// --- Active Dictionary State (swapped in O(1) via langCache) ---
-let activeLang = 'fr';          // 'fr' | 'es'
-let dict = null;
-let formIndex = null;           // inflected form -> lemma(s)
-let formAudio = null;           // inflected form -> audio URL
-let enFrIndex = null;           // english word -> target-language word(s)
-
-let wordList = [];
-let wordNorms = [];
-let wordVulgar = new Uint8Array(0);
-let wordRank = new Map();
-let wordNormMap = new Map();
-let formNormMap = new Map();
-let sortedFormNorms = [];
-let sortedEnKeys = [];
-
-let isReady = false;
-let isFullReady = false;
-let langMode = 'auto';          // 'auto' | 'target' | 'en'
-let selectedIdx = -1;
-let currentSuggestions = [];
-let lastSearchMeta = null;      // { query, effectiveMode, incomplete }
-let renderedEntries = new Map();// entryId -> { entry, matchedForm, lang }
-let conjTooltips = new Map();   // tipId -> structured tooltip payload
-let entryCounter = 0;
-let tipCounter = 0;
-let activeTipTarget = null;
-let tipTrackRaf = 0;
-let activeAudio = null;
-let activeAudioBtn = null;
-
-// Persisted storage keys
-const STORAGE_DICT_LANG = 'instantdict_dict_lang_v1';
-const STORAGE_SAVED = 'instantdict_saved_v1';
-const STORAGE_RECENT = 'instantdict_recent_v1';
-const STORAGE_LANG = 'langMode';
-
-let savedWords = [];
-let recentByLang = { fr: [], es: [] };
-
-const VULGAR_TAGS = new Set(['vulgar', 'offensive', 'slur', 'ethnic']);
-const FR_ELISION_RE = /^(l|d|j|qu|n|s|m|t|c|jusqu|lorsqu|puisqu|quoiqu)['’](.+)$/i;
-
-const PERSON_TAGS = [
-    ['first-person', 'singular'],
-    ['second-person', 'singular'],
-    ['third-person', 'singular'],
-    ['first-person', 'plural'],
-    ['second-person', 'plural'],
-    ['third-person', 'plural']
-];
-
-const PERSON_META_LABELS = [
-    '1st sg.', '2nd sg.', '3rd sg.', '1st pl.', '2nd pl.', '3rd pl.'
-];
-
-// Unambiguous English irregular inflections (excludes homographs like saw, left, felt, rose, found, leaves, lives)
-const EN_IRREGULARS = {
-    went: 'go', gone: 'go', ran: 'run', ate: 'eat', eaten: 'eat',
-    seen: 'see', took: 'take', taken: 'take',
-    gave: 'give', given: 'give', made: 'make', said: 'say',
-    told: 'tell', thought: 'think', bought: 'buy', brought: 'bring',
-    caught: 'catch', taught: 'teach',
-    kept: 'keep', slept: 'sleep',
-    spoke: 'speak', spoken: 'speak', wrote: 'write', written: 'write',
-    drove: 'drive', driven: 'drive', broke: 'break', broken: 'break',
-    chose: 'choose', chosen: 'choose', knew: 'know', known: 'know',
-    grew: 'grow', grown: 'grow', threw: 'throw', thrown: 'throw',
-    flew: 'fly', flown: 'fly', drank: 'drink', drunk: 'drink',
-    sang: 'sing', sung: 'sing', swam: 'swim', swum: 'swim',
-    began: 'begin', begun: 'begin', came: 'come', became: 'become',
-    stood: 'stand', understood: 'understand', heard: 'hear',
-    held: 'hold', met: 'meet', paid: 'pay', sat: 'sit', won: 'win',
-    built: 'build', sent: 'send', spent: 'spend',
-    fallen: 'fall', forgot: 'forget', forgotten: 'forget',
-    hid: 'hide', hidden: 'hide', rode: 'ride', ridden: 'ride',
-    risen: 'rise', wore: 'wear', worn: 'wear',
-    men: 'man', women: 'woman', children: 'child', people: 'person',
-    feet: 'foot', teeth: 'tooth', mice: 'mouse', geese: 'goose',
-    knives: 'knife', wives: 'wife',
-    wolves: 'wolf', halves: 'half', thieves: 'thief',
-    better: 'good', best: 'good', worse: 'bad', worst: 'bad',
-    bigger: 'big', biggest: 'big', smaller: 'small', smallest: 'small',
-    happier: 'happy', happiest: 'happy', easier: 'easy', easiest: 'easy',
-    faster: 'fast', fastest: 'fast', older: 'old', oldest: 'old',
-    younger: 'young', youngest: 'young', further: 'far', furthest: 'far'
-};
-
-// --- Per-Language Linguistic Configs ---
-
-const FR_TENSE_TIPS = {
-    inf: { title: 'Infinitive', body: 'Base unconjugated dictionary form of the verb.', cue: 'e.g. "to speak"' },
-    ppres: { title: 'Participe présent', body: 'Simultaneous actions with «en» or verbal adjective.', cue: 'e.g. "speaking / while speaking"' },
-    pres: { title: 'Présent (indicatif)', body: 'Current actions, habits, and general truths.', cue: 'e.g. "I speak / I am speaking"' },
-    imp: { title: 'Imparfait', body: 'Ongoing past states, habits, and background scenes.', cue: 'e.g. "I was speaking / used to speak"' },
-    fut: { title: 'Futur simple', body: 'Future events, plans, and predictions.', cue: 'e.g. "I will speak"' },
-    cond: { title: 'Conditionnel présent', body: 'Hypotheticals, polite requests, and future-in-the-past.', cue: 'e.g. "I would speak"' },
-    subj: { title: 'Subjonctif présent', body: 'Wishes, doubt, necessity, or emotion after «que».', cue: 'e.g. "that I speak / may speak"' },
-    pcomp: { title: 'Passé composé', body: 'Main spoken past tense (avoir or être + past participle).', cue: 'e.g. "I spoke / have spoken"' },
-    psim: { title: 'Passé simple', body: 'Literary past tense used in novels, history, and formal prose.', cue: 'e.g. "I spoke" (literary)' },
-    simp: { title: 'Subjonctif imparfait', body: 'Literary past subjunctive found in formal or classic texts.', cue: 'e.g. "that I spoke" (literary)' },
-    imper: { title: 'Impératif', body: 'Direct commands and suggestions (tu, nous, vous).', cue: 'e.g. "Speak! / Let\'s speak!"' },
-};
-
-const ES_TENSE_TIPS = {
-    inf: { title: 'Infinitivo', body: 'Base unconjugated dictionary form of the verb.', cue: 'e.g. "to speak"' },
-    ger: { title: 'Gerundio', body: 'Ongoing actions with «estar» or simultaneous manner.', cue: 'e.g. "speaking"' },
-    pres: { title: 'Presente (indicativo)', body: 'Current actions, habits, truths, and near future.', cue: 'e.g. "I speak / I am speaking"' },
-    pret: { title: 'Pretérito indefinido', body: 'Completed past actions with a definite endpoint.', cue: 'e.g. "I spoke / she went"' },
-    imp: { title: 'Pretérito imperfecto', body: 'Ongoing past states, habits, time/age, and background.', cue: 'e.g. "I was speaking / used to speak"' },
-    fut: { title: 'Futuro simple', body: 'Future events, predictions, and present conjecture.', cue: 'e.g. "I will speak"' },
-    cond: { title: 'Condicional simple', body: 'Hypotheticals, polite requests, and future-in-the-past.', cue: 'e.g. "I would speak"' },
-    perf: { title: 'Pretérito perfecto compuesto', body: 'Past actions linked to the present (haber + invariant participle).', cue: 'e.g. "I have spoken"' },
-    subj: { title: 'Subjuntivo presente', body: 'Wishes, doubt, emotion, advice, and uncertainty (que…).', cue: 'e.g. "that I speak / may speak"' },
-    simp: { title: 'Subjuntivo imperfecto', body: 'Past/hypothetical subjunctive and si-clauses (-ra / -se).', cue: 'e.g. "if I spoke / were to speak"' },
-    imper: { title: 'Imperativo afirmativo', body: 'Direct commands (tú, usted, nosotros, vosotros, ustedes; negative uses «no» + Subj).', cue: 'e.g. "Speak! / Let\'s speak!"' },
-};
-
-const FR_GRAMMAR_GLOSS = {
-    "l'": { lookup: 'le', subtitle: 'article', gloss: 'the (elided)' },
-    "d'": { lookup: 'de', subtitle: 'prep', gloss: 'of, from' },
-    "j'": { lookup: 'je', subtitle: 'pron', gloss: 'I' },
-    "n'": { lookup: 'ne', subtitle: 'particle', gloss: 'not (negation)' },
-    "c'": { lookup: 'ce', subtitle: 'pron', gloss: 'it, this, that' },
-    "s'": { lookup: 'se', subtitle: 'pron', gloss: 'oneself / if (elided)' },
-    "m'": { lookup: 'me', subtitle: 'pron', gloss: 'me, myself' },
-    "t'": { lookup: 'te', subtitle: 'pron', gloss: 'you, yourself' },
-    "qu'": { lookup: 'que', subtitle: 'conj/pron', gloss: 'that, which, what' },
-    ne: { lookup: 'ne', subtitle: 'particle', gloss: 'not (negation)' },
-    pas: { lookup: 'pas', subtitle: 'adv', gloss: 'not (with ne)' },
-    la: { lookup: 'le', subtitle: 'article · f', gloss: 'the (f) / her' },
-    les: { lookup: 'le', subtitle: 'article · pl', gloss: 'the (pl) / them' },
-    des: { lookup: 'de', subtitle: 'article · pl', gloss: 'some, of the' },
-    du: { lookup: 'de', subtitle: 'article · m', gloss: 'some, of the' },
-    au: { lookup: 'à', subtitle: 'prep + art · m', gloss: 'to the, at the' },
-    aux: { lookup: 'à', subtitle: 'prep + art · pl', gloss: 'to the, at the' },
-    est: { lookup: 'être', matchedForm: 'est', subtitle: 'être · 3sg pres.', gloss: 'is (to be)' },
-    es: { lookup: 'être', matchedForm: 'es', subtitle: 'être · 2sg pres.', gloss: 'are (to be)' },
-    suis: { lookup: 'être', matchedForm: 'suis', subtitle: 'être · 1sg pres.', gloss: 'am (to be)' },
-    sont: { lookup: 'être', matchedForm: 'sont', subtitle: 'être · 3pl pres.', gloss: 'are (to be)' },
-    a: { lookup: 'avoir', matchedForm: 'a', subtitle: 'avoir · 3sg pres.', gloss: 'has (to have)' },
-    ai: { lookup: 'avoir', matchedForm: 'ai', subtitle: 'avoir · 1sg pres.', gloss: 'have (to have)' },
-    as: { lookup: 'avoir', matchedForm: 'as', subtitle: 'avoir · 2sg pres.', gloss: 'have (to have)' },
-    ont: { lookup: 'avoir', matchedForm: 'ont', subtitle: 'avoir · 3pl pres.', gloss: 'have (to have)' },
-};
-
-const ES_GRAMMAR_GLOSS = {
-    el: { lookup: 'el', subtitle: 'article · m', gloss: 'the (m)' },
-    la: { lookup: 'el', subtitle: 'article · f', gloss: 'the (f) / her' },
-    los: { lookup: 'el', subtitle: 'article · m.pl', gloss: 'the (m.pl) / them' },
-    las: { lookup: 'el', subtitle: 'article · f.pl', gloss: 'the (f.pl) / them' },
-    un: { lookup: 'uno', subtitle: 'article · m', gloss: 'a, an (m)' },
-    una: { lookup: 'uno', subtitle: 'article · f', gloss: 'a, an (f)' },
-    unos: { lookup: 'uno', subtitle: 'article · m.pl', gloss: 'some (m.pl)' },
-    unas: { lookup: 'uno', subtitle: 'article · f.pl', gloss: 'some (f.pl)' },
-    del: { lookup: 'del', subtitle: 'de + el', gloss: 'of the, from the' },
-    al: { lookup: 'al', subtitle: 'a + el', gloss: 'to the, at the' },
-    de: { lookup: 'de', subtitle: 'prep', gloss: 'of, from' },
-    a: { lookup: 'a', subtitle: 'prep', gloss: 'to, at' },
-    en: { lookup: 'en', subtitle: 'prep', gloss: 'in, on, at' },
-    y: { lookup: 'y', subtitle: 'conj', gloss: 'and' },
-    o: { lookup: 'o', subtitle: 'conj', gloss: 'or' },
-    que: { lookup: 'que', subtitle: 'conj/pron', gloss: 'that, which, than' },
-    no: { lookup: 'no', subtitle: 'adv', gloss: 'no, not' },
-    se: { lookup: 'se', subtitle: 'pron', gloss: 'oneself / passive' },
-    me: { lookup: 'me', subtitle: 'pron', gloss: 'me, myself' },
-    te: { lookup: 'te', subtitle: 'pron', gloss: 'you, yourself' },
-    le: { lookup: 'le', subtitle: 'pron', gloss: 'to him/her/you' },
-    lo: { lookup: 'lo', subtitle: 'pron', gloss: 'it, him (direct obj.)' },
-    nos: { lookup: 'nos', subtitle: 'pron', gloss: 'us, ourselves' },
-    es: { lookup: 'ser', matchedForm: 'es', subtitle: 'ser · 3sg pres.', gloss: 'is (to be)' },
-    son: { lookup: 'ser', matchedForm: 'son', subtitle: 'ser · 3pl pres.', gloss: 'are (to be)' },
-    soy: { lookup: 'ser', matchedForm: 'soy', subtitle: 'ser · 1sg pres.', gloss: 'am (to be)' },
-    eres: { lookup: 'ser', matchedForm: 'eres', subtitle: 'ser · 2sg pres.', gloss: 'are (to be)' },
-    fui: { lookup: 'ir', matchedForm: 'fui', subtitle: 'ir / ser · 1sg pret.', gloss: 'went / was' },
-    fue: { lookup: 'ir', matchedForm: 'fue', subtitle: 'ir / ser · 3sg pret.', gloss: 'went / was' },
-    está: { lookup: 'estar', matchedForm: 'está', subtitle: 'estar · 3sg pres.', gloss: 'is (state/location)' },
-    están: { lookup: 'estar', matchedForm: 'están', subtitle: 'estar · 3pl pres.', gloss: 'are (state/location)' },
-    estoy: { lookup: 'estar', matchedForm: 'estoy', subtitle: 'estar · 1sg pres.', gloss: 'am (state/location)' },
-    estaba: { lookup: 'estar', matchedForm: 'estaba', subtitle: 'estar · 1/3sg imp.', gloss: 'was (ongoing/state)' },
-    ha: { lookup: 'haber', matchedForm: 'ha', subtitle: 'haber · 3sg pres.', gloss: 'has (aux.)' },
-    he: { lookup: 'haber', matchedForm: 'he', subtitle: 'haber · 1sg pres.', gloss: 'have (aux.)' },
-    han: { lookup: 'haber', matchedForm: 'han', subtitle: 'haber · 3pl pres.', gloss: 'have (aux.)' },
-    hay: { lookup: 'haber', matchedForm: 'hay', subtitle: 'haber · impers.', gloss: 'there is / there are' },
-};
+// --- Configuration & Linguistic Metadata ---
 
 const LANG_CONFIG = {
     fr: {
         code: 'fr',
         name: 'French',
-        badge: 'FR',
-        diacriticRe: /[àâäçéèêëîïôöùûüÿœæ]/i,
+        short: 'FR',
+        ttsLang: 'fr-FR',
+        defaultRegion: 'FR',
+        regionNames: { FR: 'France', QC: 'Québec', CH: 'Suisse', BE: 'Belgique' },
+        regionTts: { FR: 'fr-FR', QC: 'fr-CA', CH: 'fr-CH', BE: 'fr-BE' },
+        accents: ['é', 'è', 'ê', 'ë', 'à', 'â', 'ç', 'î', 'ï', 'ô', 'ù', 'û', 'œ'],
+        starters: [
+            { label: 'cœur', query: 'cœur' },
+            { label: 'vais', query: 'vais' },
+            { label: 'Je vais à la maison', query: 'Je vais à la maison' },
+        ],
         persons: ['je', 'tu', 'il/elle', 'nous', 'vous', 'ils/elles'],
-        col0MinCh: 9,
-        primaryRegion: 'FR',
-        regionLabels: { FR: 'France', QC: 'Québec', CH: 'Switzerland' },
-        grammarGloss: FR_GRAMMAR_GLOSS,
-        tenseTips: FR_TENSE_TIPS,
-        drillVerbs: [
-            'être', 'avoir', 'aller', 'faire', 'pouvoir', 'vouloir', 'devoir', 'savoir',
-            'venir', 'prendre', 'voir', 'dire', 'parler', 'finir', 'mettre', 'partir',
-            'sortir', 'lire', 'écrire', 'boire', 'croire', 'connaître', 'vivre', 'suivre',
-            'tenir', 'ouvrir', 'courir', 'recevoir', "s'en aller"
+        personLabels: ['1st person singular', '2nd person singular', '3rd person singular', '1st person plural', '2nd person plural', '3rd person plural'],
+        imperRows: [1, 3, 4],
+        coreIrregulars: [
+            'être', 'avoir', 'aller', 'faire', 'dire', 'pouvoir', 'vouloir', 'savoir',
+            'voir', 'venir', 'prendre', 'mettre', 'devoir', 'falloir', 'tenir', 'partir',
+            'sortir', 'dormir', 'ouvrir', 'écrire', 'lire', 'boire', 'croire', 'connaître',
+            'suivre', 'vivre', 'courir', 'mourir', 'recevoir', 'envoyer', 'commencer', 'manger',
         ],
         drillTenses: [
-            { id: 'all', label: 'All core' },
-            { id: 'pres', label: 'Présent', tags: ['indicative', 'present'] },
-            { id: 'pcomp', label: 'Passé composé', special: 'pcomp' },
-            { id: 'imp', label: 'Imparfait', tags: ['indicative', 'imperfect'] },
-            { id: 'fut', label: 'Futur', tags: ['indicative', 'future'] },
-            { id: 'subj', label: 'Subjonctif', tags: ['subjunctive', 'present'] },
+            { key: 'all', label: 'All core tenses' },
+            { key: 'pres', label: 'Présent' },
+            { key: 'imp', label: 'Imparfait' },
+            { key: 'fut', label: 'Futur' },
+            { key: 'cond', label: 'Conditionnel' },
+            { key: 'subj', label: 'Subjonctif' },
+            { key: 'pcomp', label: 'Passé composé' },
         ],
+        tenseMeta: {
+            pres: { label: 'Présent', full: 'Présent (indicatif)', usage: 'Current actions, habits, or general truths.', cue: 'I speak / I am speaking' },
+            imp: { label: 'Imparfait', full: 'Imparfait (indicatif)', usage: 'Ongoing past states, descriptions, or repeated habits.', cue: 'I was speaking / I used to speak' },
+            fut: { label: 'Futur', full: 'Futur simple', usage: 'Future actions and predictions.', cue: 'I will speak' },
+            cond: { label: 'Conditionnel', full: 'Conditionnel présent', usage: 'Hypotheticals, polite requests, and future-in-the-past.', cue: 'I would speak' },
+            subj: { label: 'Subjonctif', full: 'Subjonctif présent', usage: 'Doubt, desire, emotion, or necessity after « que ».', cue: 'that I speak' },
+            pcomp: { label: 'Passé composé', full: 'Passé composé', usage: 'Completed past events (avoir or être + past participle).', cue: 'I spoke / I have spoken' },
+            psim: { label: 'Passé simple', full: 'Passé simple', usage: 'Literary & historical completed past.', cue: 'I spoke (literary)' },
+            simp: { label: 'Subj. imparfait', full: 'Subjonctif imparfait', usage: 'Formal or literary subjunctive in past contexts.', cue: 'that I spoke (literary)' },
+            imper: { label: 'Impératif', full: 'Impératif', usage: 'Direct commands, advice, and invitations (tu, nous, vous).', cue: 'Speak! / Let’s speak!' },
+        },
+        grammarGloss: {
+            'je': { lemma: 'je', pos: 'pron', gloss: 'I' },
+            "j'": { lemma: 'je', pos: 'pron', gloss: 'I' },
+            'tu': { lemma: 'tu', pos: 'pron', gloss: 'you (sg.)' },
+            'il': { lemma: 'il', pos: 'pron', gloss: 'he / it' },
+            'elle': { lemma: 'elle', pos: 'pron', gloss: 'she / it' },
+            'on': { lemma: 'on', pos: 'pron', gloss: 'we / one' },
+            'nous': { lemma: 'nous', pos: 'pron', gloss: 'we / us' },
+            'vous': { lemma: 'vous', pos: 'pron', gloss: 'you (pl./frm.)' },
+            'ils': { lemma: 'ils', pos: 'pron', gloss: 'they (m.)' },
+            'elles': { lemma: 'elles', pos: 'pron', gloss: 'they (f.)' },
+            'ne': { lemma: 'ne', pos: 'adv', gloss: 'not (neg.)' },
+            "n'": { lemma: 'ne', pos: 'adv', gloss: 'not (neg.)' },
+            'pas': { lemma: 'pas', pos: 'adv', gloss: 'not (neg.)' },
+            'le': { lemma: 'le', pos: 'art', gloss: 'the (m.) / him' },
+            'la': { lemma: 'la', pos: 'art', gloss: 'the (f.) / her' },
+            "l'": { lemma: 'le', pos: 'art', gloss: 'the / it' },
+            'les': { lemma: 'les', pos: 'art', gloss: 'the (pl.) / them' },
+            'un': { lemma: 'un', pos: 'art', gloss: 'a / one (m.)' },
+            'une': { lemma: 'une', pos: 'art', gloss: 'a / one (f.)' },
+            'des': { lemma: 'des', pos: 'art', gloss: 'some / of the' },
+            'du': { lemma: 'du', pos: 'prep', gloss: 'of the / some' },
+            'au': { lemma: 'au', pos: 'prep', gloss: 'to / at the' },
+            'aux': { lemma: 'aux', pos: 'prep', gloss: 'to / at the (pl.)' },
+            'de': { lemma: 'de', pos: 'prep', gloss: 'of / from' },
+            "d'": { lemma: 'de', pos: 'prep', gloss: 'of / from' },
+            'à': { lemma: 'à', pos: 'prep', gloss: 'to / at / in' },
+            'en': { lemma: 'en', pos: 'prep', gloss: 'in / of it' },
+            'et': { lemma: 'et', pos: 'conj', gloss: 'and' },
+            'ou': { lemma: 'ou', pos: 'conj', gloss: 'or' },
+            'mais': { lemma: 'mais', pos: 'conj', gloss: 'but' },
+            'que': { lemma: 'que', pos: 'conj', gloss: 'that / whom' },
+            "qu'": { lemma: 'que', pos: 'conj', gloss: 'that / whom' },
+            'qui': { lemma: 'qui', pos: 'pron', gloss: 'who / which' },
+            'ce': { lemma: 'ce', pos: 'det', gloss: 'this / that' },
+            "c'": { lemma: 'ce', pos: 'pron', gloss: 'it / this' },
+            'se': { lemma: 'se', pos: 'pron', gloss: 'oneself' },
+            "s'": { lemma: 'se', pos: 'pron', gloss: 'oneself / if' },
+            'me': { lemma: 'me', pos: 'pron', gloss: 'me / myself' },
+            "m'": { lemma: 'me', pos: 'pron', gloss: 'me / myself' },
+            'te': { lemma: 'te', pos: 'pron', gloss: 'you / yourself' },
+            "t'": { lemma: 'te', pos: 'pron', gloss: 'you / yourself' },
+            'y': { lemma: 'y', pos: 'pron', gloss: 'there / to it' },
+            'suis': { lemma: 'être', pos: 'verb', gloss: 'am (être)' },
+            'es': { lemma: 'être', pos: 'verb', gloss: 'are (être)' },
+            'est': { lemma: 'être', pos: 'verb', gloss: 'is (être)' },
+            'sont': { lemma: 'être', pos: 'verb', gloss: 'are (être)' },
+            'ai': { lemma: 'avoir', pos: 'verb', gloss: 'have (avoir)' },
+            'as': { lemma: 'avoir', pos: 'verb', gloss: 'have (avoir)' },
+            'a': { lemma: 'avoir', pos: 'verb', gloss: 'has (avoir)' },
+            'ont': { lemma: 'avoir', pos: 'verb', gloss: 'have (avoir)' },
+        },
+        fallbacks: {
+            dict10k: 'data/fr-10k.json.gz',
+            forms10k: 'data/fr-10k-forms.json.gz',
+            reverse: 'data/en-fr.json.gz',
+            dict: 'data/fr-dict.json.gz',
+            forms: 'data/fr-forms.json.gz',
+            formAudio: 'data/fr-form-audio.json.gz',
+        },
     },
     es: {
         code: 'es',
         name: 'Spanish',
-        badge: 'ES',
-        diacriticRe: /[áéíóúüñ¿¡]/i,
+        short: 'ES',
+        ttsLang: 'es-ES',
+        defaultRegion: 'ES',
+        regionNames: { ES: 'España', MX: 'México', AR: 'Argentina', CO: 'Colombia', CL: 'Chile', PE: 'Perú', VE: 'Venezuela', LATAM: 'Latinoamérica' },
+        regionTts: { ES: 'es-ES', MX: 'es-MX', AR: 'es-AR', CO: 'es-CO', CL: 'es-CL', PE: 'es-PE', VE: 'es-VE', LATAM: 'es-419' },
+        accents: ['á', 'é', 'í', 'ó', 'ú', 'ü', 'ñ'],
+        starters: [
+            { label: 'corazón', query: 'corazón' },
+            { label: 'pienso', query: 'pienso' },
+            { label: 'No fui a la casa ayer', query: 'No fui a la casa ayer' },
+        ],
         persons: ['yo', 'tú', 'él/ella/ud.', 'nosotros', 'vosotros', 'ellos/uds.'],
-        col0MinCh: 11,
-        primaryRegion: 'ES',
-        regionLabels: { ES: 'Spain', MX: 'Mexico', CO: 'Colombia', AR: 'Argentina', CL: 'Chile', PE: 'Peru', LATAM: 'Latin America' },
-        grammarGloss: ES_GRAMMAR_GLOSS,
-        tenseTips: ES_TENSE_TIPS,
-        drillVerbs: [
-            'ser', 'estar', 'haber', 'tener', 'ir', 'hacer', 'poder', 'querer',
-            'deber', 'saber', 'venir', 'decir', 'ver', 'dar', 'poner', 'salir',
-            'traer', 'hablar', 'comer', 'vivir', 'dormir', 'pensar', 'pedir',
-            'seguir', 'conocer', 'sentir', 'llegar', 'buscar', 'irse', 'llamarse'
+        personLabels: ['1st person singular', '2nd person singular', '3rd person singular', '1st person plural', '2nd person plural', '3rd person plural'],
+        imperRows: [1, 2, 3, 4, 5],
+        coreIrregulars: [
+            'ser', 'estar', 'ir', 'tener', 'hacer', 'decir', 'poder', 'poner', 'saber',
+            'querer', 'venir', 'dar', 'ver', 'salir', 'traer', 'oír', 'caer', 'haber',
+            'pensar', 'pedir', 'dormir', 'sentir', 'jugar', 'empezar', 'seguir', 'elegir',
+            'conocer', 'construir', 'vencer', 'despertarse', 'sentarse', 'irse',
         ],
         drillTenses: [
-            { id: 'all', label: 'All core' },
-            { id: 'pres', label: 'Presente', tags: ['indicative', 'present'], exclude: ['vos-form'] },
-            { id: 'pret', label: 'Pretérito', tags: ['indicative', 'preterite'] },
-            { id: 'imp', label: 'Imperfecto', tags: ['indicative', 'imperfect'] },
-            { id: 'fut', label: 'Futuro', tags: ['indicative', 'future'] },
-            { id: 'subj', label: 'Subjuntivo', tags: ['subjunctive', 'present'], exclude: ['vos-form'] },
-            { id: 'perf', label: 'Perfecto', special: 'perf' },
+            { key: 'all', label: 'All core tenses' },
+            { key: 'pres', label: 'Presente' },
+            { key: 'pret', label: 'Pretérito' },
+            { key: 'imp', label: 'Imperfecto' },
+            { key: 'fut', label: 'Futuro' },
+            { key: 'cond', label: 'Condicional' },
+            { key: 'subj', label: 'Subjuntivo' },
+            { key: 'perf', label: 'Perfecto' },
         ],
-    }
+        tenseMeta: {
+            pres: { label: 'Presente', full: 'Presente (indicativo)', usage: 'Current actions, habits, or general truths.', cue: 'I speak / I am speaking' },
+            pret: { label: 'Pretérito', full: 'Pretérito indefinido', usage: 'Completed past actions at a specific time.', cue: 'I spoke' },
+            imp: { label: 'Imperfecto', full: 'Pretérito imperfecto', usage: 'Ongoing past descriptions, background, or habits.', cue: 'I was speaking / I used to speak' },
+            fut: { label: 'Futuro', full: 'Futuro simple', usage: 'Future events, plans, or conjecture.', cue: 'I will speak' },
+            cond: { label: 'Condicional', full: 'Condicional simple', usage: 'Hypotheticals, polite requests, and future-in-the-past.', cue: 'I would speak' },
+            perf: { label: 'Perfecto', full: 'Pretérito perfecto compuesto', usage: 'Recent or life-experience past (haber + participio).', cue: 'I have spoken' },
+            subj: { label: 'Subjuntivo', full: 'Presente de subjuntivo', usage: 'Wishes, doubt, emotion, or necessity (que…).', cue: 'that I speak' },
+            simp: { label: 'Subj. imp.', full: 'Imperfecto de subjuntivo (-ra)', usage: 'Past subjunctive and « si » hypothetical clauses.', cue: 'if I spoke / were to speak' },
+            imper: { label: 'Imperativo', full: 'Imperativo afirmativo', usage: 'Direct commands and requests.', cue: 'Speak! / Let’s speak!' },
+        },
+        grammarGloss: {
+            'yo': { lemma: 'yo', pos: 'pron', gloss: 'I' },
+            'tú': { lemma: 'tú', pos: 'pron', gloss: 'you (sg.)' },
+            'él': { lemma: 'él', pos: 'pron', gloss: 'he / him' },
+            'ella': { lemma: 'ella', pos: 'pron', gloss: 'she / her' },
+            'usted': { lemma: 'usted', pos: 'pron', gloss: 'you (frm.)' },
+            'nosotros': { lemma: 'nosotros', pos: 'pron', gloss: 'we (m.)' },
+            'nosotras': { lemma: 'nosotras', pos: 'pron', gloss: 'we (f.)' },
+            'vosotros': { lemma: 'vosotros', pos: 'pron', gloss: 'you all (ES)' },
+            'ellos': { lemma: 'ellos', pos: 'pron', gloss: 'they (m.)' },
+            'ellas': { lemma: 'ellas', pos: 'pron', gloss: 'they (f.)' },
+            'ustedes': { lemma: 'ustedes', pos: 'pron', gloss: 'you all' },
+            'el': { lemma: 'el', pos: 'art', gloss: 'the (m.)' },
+            'la': { lemma: 'la', pos: 'art', gloss: 'the (f.) / her' },
+            'los': { lemma: 'los', pos: 'art', gloss: 'the (m.pl.) / them' },
+            'las': { lemma: 'las', pos: 'art', gloss: 'the (f.pl.) / them' },
+            'un': { lemma: 'un', pos: 'art', gloss: 'a / one (m.)' },
+            'una': { lemma: 'una', pos: 'art', gloss: 'a / one (f.)' },
+            'de': { lemma: 'de', pos: 'prep', gloss: 'of / from' },
+            'del': { lemma: 'del', pos: 'prep', gloss: 'of / from the' },
+            'a': { lemma: 'a', pos: 'prep', gloss: 'to / at' },
+            'al': { lemma: 'al', pos: 'prep', gloss: 'to / at the' },
+            'en': { lemma: 'en', pos: 'prep', gloss: 'in / on / at' },
+            'por': { lemma: 'por', pos: 'prep', gloss: 'for / by / through' },
+            'para': { lemma: 'para', pos: 'prep', gloss: 'for / in order to' },
+            'con': { lemma: 'con', pos: 'prep', gloss: 'with' },
+            'sin': { lemma: 'sin', pos: 'prep', gloss: 'without' },
+            'y': { lemma: 'y', pos: 'conj', gloss: 'and' },
+            'o': { lemma: 'o', pos: 'conj', gloss: 'or' },
+            'pero': { lemma: 'pero', pos: 'conj', gloss: 'but' },
+            'que': { lemma: 'que', pos: 'conj', gloss: 'that / which' },
+            'porque': { lemma: 'porque', pos: 'conj', gloss: 'because' },
+            'no': { lemma: 'no', pos: 'adv', gloss: 'no / not' },
+            'sí': { lemma: 'sí', pos: 'adv', gloss: 'yes' },
+            'muy': { lemma: 'muy', pos: 'adv', gloss: 'very' },
+            'me': { lemma: 'me', pos: 'pron', gloss: 'me / myself' },
+            'te': { lemma: 'te', pos: 'pron', gloss: 'you / yourself' },
+            'se': { lemma: 'se', pos: 'pron', gloss: 'oneself' },
+            'nos': { lemma: 'nos', pos: 'pron', gloss: 'us / ourselves' },
+            'lo': { lemma: 'lo', pos: 'pron', gloss: 'it / him' },
+            'le': { lemma: 'le', pos: 'pron', gloss: 'to him/her' },
+            'fui': { lemma: 'ir', lemmas: ['ir', 'ser'], pos: 'verb', gloss: 'went / was' },
+            'fue': { lemma: 'ir', lemmas: ['ir', 'ser'], pos: 'verb', gloss: 'went / was' },
+            'fueron': { lemma: 'ir', lemmas: ['ir', 'ser'], pos: 'verb', gloss: 'went / were' },
+            'estaba': { lemma: 'estar', pos: 'verb', gloss: 'was (estar)' },
+            'soy': { lemma: 'ser', pos: 'verb', gloss: 'am (ser)' },
+            'eres': { lemma: 'ser', pos: 'verb', gloss: 'are (ser)' },
+            'es': { lemma: 'ser', pos: 'verb', gloss: 'is (ser)' },
+            'son': { lemma: 'ser', pos: 'verb', gloss: 'are (ser)' },
+            'estoy': { lemma: 'estar', pos: 'verb', gloss: 'am (estar)' },
+            'está': { lemma: 'estar', pos: 'verb', gloss: 'is (estar)' },
+            'están': { lemma: 'estar', pos: 'verb', gloss: 'are (estar)' },
+            'hay': { lemma: 'haber', pos: 'verb', gloss: 'there is/are' },
+        },
+        fallbacks: {
+            dict10k: 'data/es-10k.json.gz',
+            forms10k: 'data/es-10k-forms.json.gz',
+            reverse: 'data/en-es.json.gz',
+            dict: 'data/es-dict.json.gz',
+            forms: 'data/es-forms.json.gz',
+            formAudio: 'data/es-form-audio.json.gz',
+        },
+    },
 };
 
-function getLangCfg(code = activeLang) {
-    return LANG_CONFIG[code] || LANG_CONFIG.fr;
-}
+const EN_STOPWORDS = new Set([
+    'a', 'an', 'the', 'my', 'your', 'his', 'her', 'its', 'our', 'their',
+    'this', 'that', 'these', 'those', 'i', 'you', 'he', 'she', 'it', 'we', 'they',
+    'is', 'are', 'was', 'were', 'be', 'been', 'to', 'of', 'in', 'on', 'for', 'with',
+    'at', 'by', 'from', 'and', 'or', 'not', 'very', 'good', 'bad', 'big', 'small',
+]);
 
-// Per-language cache slots
+const IRREGULAR_EN_FORMS = {
+    children: 'child', men: 'man', women: 'woman', feet: 'foot', teeth: 'tooth',
+    geese: 'goose', mice: 'mouse', people: 'person', leaves: 'leaf', knives: 'knife',
+    wives: 'wife', lives: 'life', wolves: 'wolf', went: 'go', gone: 'go', did: 'do',
+    done: 'do', had: 'have', was: 'be', were: 'be', been: 'be', ate: 'eat', eaten: 'eat',
+    saw: 'see', seen: 'see', took: 'take', taken: 'take', gave: 'give', given: 'give',
+    came: 'come', knew: 'know', known: 'know', thought: 'think', made: 'make',
+    said: 'say', told: 'tell', found: 'find', bought: 'buy', brought: 'bring',
+    wrote: 'write', written: 'write', spoke: 'speak', spoken: 'speak', broke: 'break',
+    broken: 'break', ran: 'run', swam: 'swim', drank: 'drink', drunk: 'drink',
+    sang: 'sing', sung: 'sing', slept: 'sleep', felt: 'feel', kept: 'keep',
+    left: 'leave', lost: 'lose', met: 'meet', paid: 'pay', read: 'read',
+    sent: 'send', sat: 'sit', stood: 'stand', understood: 'understand', won: 'win',
+    better: 'good', best: 'good', worse: 'bad', worst: 'bad',
+};
+
+const FR_ELISION_RE = /^(l|d|j|m|t|s|n|c|qu|jusqu|lorsqu|puisqu|quoiqu)['’](.+)$/i;
+
+const POS_ABBR = {
+    noun: 'n.', verb: 'v.', adj: 'adj.', adv: 'adv.', prep: 'prep.',
+    conj: 'conj.', pron: 'pron.', det: 'det.', intj: 'intj.', num: 'num.',
+    name: 'prop. n.', phrase: 'phrase', article: 'art.',
+};
+
+// --- Storage Keys & State ---
+
+const STORAGE = {
+    dictLang: 'instantdict_dict_lang_v4',
+    mode: 'instantdict_mode_v4',
+    saved: 'instantdict_saved_v1',
+    recent: 'instantdict_recent_v4',
+    regions: 'instantdict_audio_regions_v4',
+    vosotros: 'instantdict_drill_vosotros_v4',
+};
+
 function createLangSlot(code) {
     return {
         code,
         stage: 'idle', // 'idle' | 'loading1' | 'stage1' | 'loading2' | 'full' | 'error'
-        dict: null,
-        formIndex: null,
-        formAudio: null,
-        enFrIndex: null,
-        wordList: [],
-        wordNorms: [],
-        wordVulgar: new Uint8Array(0),
-        wordRank: new Map(),
-        wordNormMap: new Map(),
-        formNormMap: new Map(),
-        sortedFormNorms: [],
-        sortedEnKeys: [],
         stage1Promise: null,
         stage2Promise: null,
+        dict: null,
+        formIndex: {},
+        enIndex: {},
+        formAudio: {},
+        wordList: [],
+        wordRank: new Map(),       // lowercase key -> explicit entry rank (or fallback order)
+        wordNormMap: new Map(),    // normalized -> string | string[]
+        formNormMap: new Map(),    // normalized -> string | string[]
+        sortedWordNorms: [],
+        sortedFormNorms: [],
+        sortedEnWords: [],
+        top100Verbs: null,
+        coreIrregVerbs: null,
     };
 }
 
-const langCache = {
-    fr: createLangSlot('fr'),
-    es: createLangSlot('es'),
-};
+const langCache = { fr: createLangSlot('fr'), es: createLangSlot('es') };
+let dataManifest = null;
+let manifestPromise = null;
 
-// DOM handles
-const search = document.getElementById('search');
-const result = document.getElementById('result');
-const status = document.getElementById('status');
-const container = document.getElementById('container');
-const suggestions = document.getElementById('suggestions');
-const langToggle = document.getElementById('langToggle');
+let activeLang = 'fr';
+let langMode = 'auto'; // 'auto' | 'target' | 'en'
+let selectedIdx = -1;
+let currentSuggestions = [];
+let lastQueryState = null; // { query, mode, isSentence, hadResults }
+let renderedEntries = new Map();
+let entryCounter = 0;
+
+let activeAudio = null;
+let activeAudioBtn = null;
+let popoverAnchorBtn = null;
+let debounceTimer = 0;
+let openDialogBefore = null;
+let dialogHistoryPushed = false;
+
+let savedWords = [];
+let recentByLang = { fr: [], es: [] };
+let preferredRegionByLang = { fr: 'FR', es: 'ES' };
+let includeVosotros = false;
+
+// --- DOM References ---
+
 const langSwitcher = document.getElementById('langSwitcher');
-const clearBtn = document.getElementById('clearBtn');
+const searchContainer = document.getElementById('searchContainer');
 const brand = document.getElementById('brand');
+const searchInput = document.getElementById('search');
+const clearBtn = document.getElementById('clearBtn');
+const langToggle = document.getElementById('langToggle');
+const suggestionsEl = document.getElementById('suggestions');
+const starterRow = document.getElementById('starterRow');
 const recentBar = document.getElementById('recentBar');
-const savedCountEl = document.getElementById('savedCount');
+const statusEl = document.getElementById('status');
+const srStatusEl = document.getElementById('srStatus');
+const resultEl = document.getElementById('result');
+const audioPopover = document.getElementById('audioPopover');
+
 const savedOpenBtn = document.getElementById('savedOpenBtn');
+const savedCountEl = document.getElementById('savedCount');
 const drillOpenBtn = document.getElementById('drillOpenBtn');
 const shortcutsOpenBtn = document.getElementById('shortcutsOpenBtn');
+
 const savedModal = document.getElementById('savedModal');
 const savedModalBody = document.getElementById('savedModalBody');
 const exportAnkiBtn = document.getElementById('exportAnkiBtn');
 const drillSavedBtn = document.getElementById('drillSavedBtn');
+
 const drillModal = document.getElementById('drillModal');
+const drillModalTitle = document.getElementById('drillModalTitle');
+const drillPoolSelect = document.getElementById('drillPoolSelect');
+const drillTenseSelect = document.getElementById('drillTenseSelect');
+const drillVosotrosWrap = document.getElementById('drillVosotrosWrap');
+const drillVosotros = document.getElementById('drillVosotros');
+const drillVerbEl = document.getElementById('drillVerb');
+const drillGlossEl = document.getElementById('drillGloss');
+const drillCueEl = document.getElementById('drillCue');
+const drillInput = document.getElementById('drillInput');
+const drillAccentsEl = document.getElementById('drillAccents');
+const drillSubmitBtn = document.getElementById('drillSubmitBtn');
+const drillSkipBtn = document.getElementById('drillSkipBtn');
+const drillFeedbackEl = document.getElementById('drillFeedback');
+const drillInspectBtn = document.getElementById('drillInspectBtn');
+const drillStatsEl = document.getElementById('drillStats');
+
 const shortcutsModal = document.getElementById('shortcutsModal');
-const conjTooltip = document.getElementById('conjTooltip');
 
 // --- Utilities ---
+
+function getCfg(code = activeLang) {
+    return LANG_CONFIG[code] || LANG_CONFIG.fr;
+}
+
+function getSlot(code = activeLang) {
+    return langCache[code] || langCache.fr;
+}
 
 function escapeHtml(str) {
     if (str === null || str === undefined) return '';
@@ -309,7 +372,7 @@ function escapeHtml(str) {
 }
 
 function normalize(str) {
-    return str
+    return String(str || '')
         .toLowerCase()
         .replace(/œ/g, 'oe')
         .replace(/æ/g, 'ae')
@@ -317,3260 +380,2939 @@ function normalize(str) {
         .replace(/[\u0300-\u036f]/g, '');
 }
 
-function isVulgarEntries(entries) {
-    if (!entries) return false;
-    for (const entry of entries) {
-        for (const sense of entry.senses || []) {
-            const tags = sense.tags || [];
-            if (tags.some(t => VULGAR_TAGS.has(t))) return true;
-        }
+function announceSr(msg) {
+    if (!srStatusEl) return;
+    srStatusEl.textContent = '';
+    requestAnimationFrame(() => { srStatusEl.textContent = msg; });
+}
+
+function setStatus(msg = '', kind = '', { retryAction = null } = {}) {
+    statusEl.className = 'status' + (kind ? ` ${kind}` : '');
+    if (!msg) {
+        statusEl.textContent = '';
+        return;
     }
-    return false;
+    if (retryAction) {
+        statusEl.innerHTML = `${escapeHtml(msg)} <button type="button" data-action="${escapeHtml(retryAction)}">Retry</button>`;
+    } else {
+        statusEl.textContent = msg;
+    }
 }
 
-function isVulgarWord(word) {
-    return isVulgarEntries(dict?.words?.[word]);
+function addNormEntry(map, normKey, value) {
+    const existing = map.get(normKey);
+    if (existing === undefined) {
+        map.set(normKey, value);
+    } else if (typeof existing === 'string') {
+        if (existing !== value) map.set(normKey, [existing, value]);
+    } else if (!existing.includes(value)) {
+        existing.push(value);
+    }
 }
 
-function isAltOrNonstandard(entry) {
-    if (!entry.senses || entry.senses.length === 0) return false;
-    return entry.senses.every(s =>
-        (s.tags || []).some(t => t === 'nonstandard' || t === 'alt-of' || t === 'misspelling')
-    );
+function readNormValues(map, normKey) {
+    const v = map.get(normKey);
+    if (v === undefined) return [];
+    return typeof v === 'string' ? [v] : v;
 }
 
-function lowerBoundStrings(arr, prefix) {
-    let lo = 0, hi = arr.length;
+function binarySearchPrefix(sortedArr, prefix) {
+    let lo = 0;
+    let hi = sortedArr.length;
     while (lo < hi) {
         const mid = (lo + hi) >>> 1;
-        if (arr[mid] < prefix) lo = mid + 1;
+        if (sortedArr[mid] < prefix) lo = mid + 1;
         else hi = mid;
     }
     return lo;
 }
 
-function lowerBoundPairs(arr, prefix) {
-    let lo = 0, hi = arr.length;
-    while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (arr[mid][0] < prefix) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo;
+function shortenGloss(gloss, maxLen = 46) {
+    if (!gloss) return '';
+    let s = gloss.split(';')[0].trim();
+    s = s.replace(/\s*\([^)]{16,}\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    if (s.length > maxLen) s = s.slice(0, maxLen - 1).trimEnd() + '…';
+    return s;
 }
 
-// --- Indexing & Lazy Multi-Language Loader ---
+function getEntryRank(entry, slot, key) {
+    if (typeof entry?.rank === 'number') return entry.rank;
+    if (entry?.pos === 'name') return Infinity;
+    const r = slot?.wordRank?.get(key || entry?.word?.toLowerCase());
+    return typeof r === 'number' ? r : Infinity;
+}
 
-function buildSlotIndices(slot) {
-    const wordsObj = slot.dict.words;
-    slot.wordList = Object.keys(wordsObj);
-    const n = slot.wordList.length;
-    slot.wordNorms = new Array(n);
-    slot.wordVulgar = new Uint8Array(n);
-    slot.wordRank = new Map();
-    slot.wordNormMap = new Map();
+function formatFreqLabel(rank) {
+    if (typeof rank !== 'number' || !Number.isFinite(rank)) return '';
+    if (rank <= 500) return 'Top 500';
+    if (rank <= 2000) return 'Top 2k';
+    if (rank <= 5000) return 'Top 5k';
+    if (rank <= 10000) return 'Top 10k';
+    return '';
+}
 
-    for (let i = 0; i < n; i++) {
-        const w = slot.wordList[i];
-        const norm = normalize(w);
-        slot.wordNorms[i] = norm;
-        slot.wordRank.set(w, i);
-        if (isVulgarEntries(wordsObj[w])) slot.wordVulgar[i] = 1;
-        let bucket = slot.wordNormMap.get(norm);
-        if (!bucket) {
-            bucket = [];
-            slot.wordNormMap.set(norm, bucket);
-        }
-        bucket.push(w);
+function formatPosMeta(entry) {
+    const pos = POS_ABBR[entry.pos] || entry.pos || '';
+    if (entry.pos === 'noun' && entry.gender) {
+        const g = entry.gender === 'mf' ? 'm./f.' : `${entry.gender}.`;
+        return `n.${g}`;
     }
+    if (entry.gender) {
+        const g = entry.gender === 'mf' ? 'm./f.' : `${entry.gender}.`;
+        return pos ? `${pos} ${g}` : g;
+    }
+    return pos;
+}
 
-    // Compact formNormMap: store string directly for single hits (~98%), Array only on accent collisions
-    slot.formNormMap = new Map();
-    if (slot.formIndex) {
-        for (const f in slot.formIndex) {
-            const norm = normalize(f);
-            const existing = slot.formNormMap.get(norm);
-            if (existing === undefined) {
-                slot.formNormMap.set(norm, f);
-            } else if (typeof existing === 'string') {
-                slot.formNormMap.set(norm, [existing, f]);
-            } else {
-                existing.push(f);
+function speakerSvg(size = 16) {
+    return `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path class="audio-wave" d="M15.5 8.5a5 5 0 0 1 0 7"/><path class="audio-wave" d="M19 5a9.5 9.5 0 0 1 0 14"/></svg>`;
+}
+
+function chevronSvg(size = 14) {
+    return `<svg class="disclosure-chevron" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>`;
+}
+
+function starSvg(filled = false) {
+    return `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="${filled ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M12 2 15.1 8.4 22.2 9.4 17.1 14.4 18.3 21.4 12 18.1 5.7 21.4 6.9 14.4 1.8 9.4 8.9 8.4Z"/></svg>`;
+}
+
+// --- Persistence & Validation ---
+
+function loadPersistedState() {
+    try {
+        const rawSaved = JSON.parse(localStorage.getItem(STORAGE.saved) || '[]');
+        if (Array.isArray(rawSaved)) {
+            savedWords = rawSaved
+                .filter((x) => x && typeof x === 'object' && typeof x.word === 'string' && x.word.trim())
+                .map((x) => ({
+                    word: x.word.trim(),
+                    lang: x.lang === 'es' ? 'es' : 'fr',
+                    pos: typeof x.pos === 'string' ? x.pos : '',
+                    ipa: typeof x.ipa === 'string' ? x.ipa : '',
+                    gloss: typeof x.gloss === 'string' ? x.gloss : '',
+                    savedAt: typeof x.savedAt === 'number' ? x.savedAt : Date.now(),
+                }));
+        }
+    } catch (_) { savedWords = []; }
+
+    try {
+        const rawRecent = JSON.parse(localStorage.getItem(STORAGE.recent) || '{}');
+        if (rawRecent && typeof rawRecent === 'object' && !Array.isArray(rawRecent)) {
+            for (const code of ['fr', 'es']) {
+                const list = Array.isArray(rawRecent[code]) ? rawRecent[code] : [];
+                recentByLang[code] = list
+                    .map((item) => {
+                        if (typeof item === 'string') return { q: item.trim(), mode: 'auto' };
+                        if (item && typeof item.q === 'string') return { q: item.q.trim(), mode: item.mode || 'auto' };
+                        return null;
+                    })
+                    .filter((item) => item && item.q)
+                    .slice(0, 6);
             }
         }
+    } catch (_) { recentByLang = { fr: [], es: [] }; }
+
+    try {
+        const rawRegions = JSON.parse(localStorage.getItem(STORAGE.regions) || '{}');
+        if (rawRegions && typeof rawRegions === 'object') {
+            if (typeof rawRegions.fr === 'string') preferredRegionByLang.fr = rawRegions.fr;
+            if (typeof rawRegions.es === 'string') preferredRegionByLang.es = rawRegions.es;
+        }
+    } catch (_) {}
+
+    try {
+        includeVosotros = localStorage.getItem(STORAGE.vosotros) === '1';
+    } catch (_) { includeVosotros = false; }
+
+    try {
+        const savedLang = localStorage.getItem(STORAGE.dictLang);
+        if (savedLang === 'fr' || savedLang === 'es') activeLang = savedLang;
+    } catch (_) {}
+
+    try {
+        const savedMode = localStorage.getItem(STORAGE.mode);
+        if (savedMode === 'auto' || savedMode === 'target' || savedMode === 'en') langMode = savedMode;
+    } catch (_) {}
+}
+
+function savePersistedSaved() {
+    try { localStorage.setItem(STORAGE.saved, JSON.stringify(savedWords)); } catch (_) {}
+    syncSavedBadge();
+}
+
+function syncSavedBadge() {
+    savedCountEl.textContent = savedWords.length > 0 ? String(savedWords.length) : '';
+}
+
+function isWordSaved(word, lang = activeLang) {
+    const low = String(word || '').toLowerCase();
+    return savedWords.some((s) => s.word.toLowerCase() === low && s.lang === lang);
+}
+
+function toggleSaveWord(entry, lang = activeLang) {
+    const low = entry.word.toLowerCase();
+    const idx = savedWords.findIndex((s) => s.word.toLowerCase() === low && s.lang === lang);
+    let savedNow;
+    if (idx >= 0) {
+        savedWords.splice(idx, 1);
+        savedNow = false;
+    } else {
+        savedWords.unshift({
+            word: entry.word,
+            lang,
+            pos: entry.pos || '',
+            ipa: entry.ipa || '',
+            gloss: shortenGloss(entry.senses?.[0]?.gloss || '', 80),
+            savedAt: Date.now(),
+        });
+        savedNow = true;
+    }
+    savePersistedSaved();
+    resultEl.querySelectorAll('[data-action="toggle-star"]').forEach((btn) => {
+        if (btn.dataset.word?.toLowerCase() === low && (btn.dataset.lang || activeLang) === lang) {
+            btn.setAttribute('aria-pressed', savedNow ? 'true' : 'false');
+            btn.setAttribute('aria-label', savedNow ? `Remove ${entry.word} from saved` : `Save ${entry.word}`);
+            btn.innerHTML = starSvg(savedNow);
+        }
+    });
+    return savedNow;
+}
+
+function recordRecentSearch(query, mode = 'auto', lang = activeLang) {
+    const clean = String(query || '').trim();
+    if (!clean || clean.length < 2) return;
+    const list = recentByLang[lang] || [];
+    const next = [{ q: clean, mode }, ...list.filter((x) => x.q.toLowerCase() !== clean.toLowerCase())].slice(0, 6);
+    recentByLang[lang] = next;
+    try { localStorage.setItem(STORAGE.recent, JSON.stringify(recentByLang)); } catch (_) {}
+    renderHomeHelpers();
+}
+
+function renderHomeHelpers() {
+    const cfg = getCfg(activeLang);
+    starterRow.innerHTML =
+        `<span>Try:</span>` +
+        cfg.starters
+            .map((s) => `<button type="button" data-action="starter" data-query="${escapeHtml(s.query)}" lang="${cfg.code}">${escapeHtml(s.label)}</button>`)
+            .join('<span aria-hidden="true">·</span>');
+
+    const recent = recentByLang[activeLang] || [];
+    if (!recent.length) {
+        recentBar.innerHTML = '';
+        return;
+    }
+    recentBar.innerHTML =
+        `<span>Recent:</span>` +
+        recent
+            .map((r) => `<button type="button" data-action="recent" data-query="${escapeHtml(r.q)}">${escapeHtml(r.q)}</button>`)
+            .join('<span aria-hidden="true">·</span>') +
+        `<button type="button" data-action="clear-recent" aria-label="Clear recent searches">Clear</button>`;
+}
+
+// --- URL & History Routing ---
+
+function parseUrlParams() {
+    const params = new URLSearchParams(window.location.search);
+    const l = params.get('l');
+    const q = params.get('q') || '';
+    const langParam = params.get('lang');
+    let parsedMode = null;
+    if (langParam === 'en') parsedMode = 'en';
+    else if (langParam === 'fr' || langParam === 'es' || langParam === 'target') parsedMode = 'target';
+    else if (langParam === 'auto') parsedMode = 'auto';
+    return {
+        dictLang: l === 'es' ? 'es' : l === 'fr' ? 'fr' : null,
+        query: q,
+        mode: parsedMode,
+    };
+}
+
+function updateUrl(query, mode = langMode, pushHistory = false) {
+    const params = new URLSearchParams();
+    if (activeLang !== 'fr') params.set('l', activeLang);
+    if (query) params.set('q', query);
+    if (mode !== 'auto') params.set('lang', mode === 'target' ? activeLang : 'en');
+    const qs = params.toString();
+    const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    const state = { l: activeLang, q: query || '', mode };
+    try {
+        if (pushHistory) history.pushState(state, '', nextUrl);
+        else history.replaceState(state, '', nextUrl);
+    } catch (_) {}
+}
+
+// --- Versioned Data Loader & Indexing ---
+
+async function ensureManifest() {
+    if (dataManifest) return dataManifest;
+    if (!manifestPromise) {
+        manifestPromise = fetch('./data/manifest.json')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((m) => { dataManifest = m; return m; })
+            .catch(() => null);
+    }
+    return manifestPromise;
+}
+
+function resolveDataUrl(code, fileKey) {
+    const entry = dataManifest?.[code]?.files?.[fileKey];
+    if (entry?.path) {
+        return `./${entry.path}${entry.hash ? `?v=${entry.hash}` : ''}`;
+    }
+    return `./${getCfg(code).fallbacks[fileKey]}`;
+}
+
+async function fetchGzJson(url) {
+    if (typeof DecompressionStream === 'undefined') {
+        throw new Error('Your browser does not support DecompressionStream (required for offline dictionaries).');
+    }
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+    const ds = new DecompressionStream('gzip');
+    const stream = res.body.pipeThrough(ds);
+    const text = await new Response(stream).text();
+    return JSON.parse(text);
+}
+
+function buildSlotIndices(slot, { rebuildEn = false } = {}) {
+    const wordsObj = slot.dict?.words || {};
+    const keys = Object.keys(wordsObj);
+    slot.wordList = keys;
+    slot.wordRank = new Map();
+    slot.wordNormMap = new Map();
+    slot.top100Verbs = null;
+    slot.coreIrregVerbs = null;
+
+    for (let i = 0; i < keys.length; i++) {
+        const w = keys[i];
+        const entries = wordsObj[w];
+        let explicitRank = null;
+        if (Array.isArray(entries)) {
+            for (let j = 0; j < entries.length; j++) {
+                if (typeof entries[j].rank === 'number') {
+                    explicitRank = entries[j].rank;
+                    break;
+                }
+            }
+        }
+        slot.wordRank.set(w, explicitRank !== null ? explicitRank : (i + 1));
+        addNormEntry(slot.wordNormMap, normalize(w), w);
+    }
+    slot.sortedWordNorms = Array.from(slot.wordNormMap.keys()).sort();
+
+    slot.formNormMap = new Map();
+    const formKeys = Object.keys(slot.formIndex || {});
+    for (let i = 0; i < formKeys.length; i++) {
+        const fk = formKeys[i];
+        addNormEntry(slot.formNormMap, normalize(fk), fk);
     }
     slot.sortedFormNorms = Array.from(slot.formNormMap.keys()).sort();
 
-    if (slot.enFrIndex && slot.sortedEnKeys.length === 0) {
-        slot.sortedEnKeys = Object.keys(slot.enFrIndex).sort();
-    }
-}
-
-function activateLangSlot(slot) {
-    dict = slot.dict;
-    formIndex = slot.formIndex;
-    formAudio = slot.formAudio;
-    enFrIndex = slot.enFrIndex;
-    wordList = slot.wordList;
-    wordNorms = slot.wordNorms;
-    wordVulgar = slot.wordVulgar;
-    wordRank = slot.wordRank;
-    wordNormMap = slot.wordNormMap;
-    formNormMap = slot.formNormMap;
-    sortedFormNorms = slot.sortedFormNorms;
-    sortedEnKeys = slot.sortedEnKeys;
-    isReady = slot.stage === 'stage1' || slot.stage === 'loading2' || slot.stage === 'full';
-    isFullReady = slot.stage === 'full';
-}
-
-async function fetchGzip(url) {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status} loading ${url}`);
-    const buf = await res.arrayBuffer();
-    const bytes = new Uint8Array(buf);
-    if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
-        if (typeof DecompressionStream === 'undefined') {
-            throw new Error('Browser lacks DecompressionStream support');
-        }
-        const ds = new DecompressionStream('gzip');
-        const decompressed = new Blob([bytes]).stream().pipeThrough(ds);
-        const text = await new Response(decompressed).text();
-        return JSON.parse(text);
-    }
-    return JSON.parse(new TextDecoder().decode(bytes));
-}
-
-function setStatus(text, className, showRetry = false) {
-    status.className = 'status' + (className ? ' ' + className : '');
-    if (!text) {
-        status.innerHTML = '';
-        status.style.display = 'none';
-        return;
-    }
-    status.style.display = '';
-    status.innerHTML = escapeHtml(text) + (showRetry ? '<button type="button" class="retry-btn" id="retryBtn">Retry</button>' : '');
-}
-
-function syncSwitcherUi() {
-    langSwitcher.querySelectorAll('.lang-seg').forEach(btn => {
-        const code = btn.dataset.dictLang;
-        const isActive = code === activeLang;
-        const slot = langCache[code];
-        btn.classList.toggle('active', isActive);
-        btn.classList.toggle('loading', slot && (slot.stage === 'loading1'));
-        btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
-    });
-}
-
-function syncStatusForActiveLang() {
-    const slot = langCache[activeLang];
-    const name = getLangCfg(activeLang).name;
-    if (slot.stage === 'loading1' || slot.stage === 'idle') {
-        setStatus(`Loading ${name} dictionary...`, 'loading');
-    } else if (slot.stage === 'stage1' || slot.stage === 'loading2') {
-        setStatus(`Ready · loading full ${name} dictionary...`, 'subtle');
-    } else if (slot.stage === 'full') {
-        setStatus('', '');
-    } else if (slot.stage === 'error') {
-        setStatus(`Failed to load ${name} dictionary`, 'error', true);
+    if (rebuildEn && slot.enIndex) {
+        slot.sortedEnWords = Object.keys(slot.enIndex).sort();
     }
 }
 
 async function ensureLangLoaded(code) {
-    const slot = langCache[code];
-    if (!slot) return;
-    if (slot.stage === 'full') {
+    const slot = getSlot(code);
+    if (slot.stage === 'stage1' || slot.stage === 'loading2' || slot.stage === 'full') {
+        if (slot.stage === 'stage1') ensureLangFull(code);
+        return slot;
+    }
+    if (slot.stage1Promise) return slot.stage1Promise;
+
+    slot.stage = 'loading1';
+    if (activeLang === code) {
+        setStatus(`Loading ${getCfg(code).name} dictionary…`);
+    }
+
+    slot.stage1Promise = (async () => {
+        await ensureManifest();
+        const [d10, f10, enIdx] = await Promise.all([
+            fetchGzJson(resolveDataUrl(code, 'dict10k')),
+            fetchGzJson(resolveDataUrl(code, 'forms10k')),
+            fetchGzJson(resolveDataUrl(code, 'reverse')),
+        ]);
+        slot.dict = d10;
+        slot.formIndex = f10.forms || f10 || {};
+        slot.enIndex = enIdx || {};
+        buildSlotIndices(slot, { rebuildEn: true });
+        slot.stage = 'stage1';
+        slot.stage1Promise = null;
+
         if (activeLang === code) {
-            activateLangSlot(slot);
-            syncStatusForActiveLang();
-        }
-        return;
-    }
-
-    if (!slot.stage1Promise) {
-        slot.stage = 'loading1';
-        syncSwitcherUi();
-        if (activeLang === code) syncStatusForActiveLang();
-
-        slot.stage1Promise = (async () => {
-            const [dict10k, forms10k, enData] = await Promise.all([
-                fetchGzip(`data/${code}-10k.json.gz`),
-                fetchGzip(`data/${code}-10k-forms.json.gz`),
-                fetchGzip(`data/en-${code}.json.gz`)
-            ]);
-            slot.dict = dict10k;
-            slot.formIndex = forms10k.forms;
-            slot.enFrIndex = enData;
-            buildSlotIndices(slot);
-            slot.stage = 'stage1';
-            syncSwitcherUi();
-
-            if (activeLang === code) {
-                activateLangSlot(slot);
-                syncStatusForActiveLang();
-                const q = search.value.trim();
-                if (q) runQueryFromUI(q, { pushHistory: false, allowSuggestions: false });
+            setStatus('');
+            const q = searchInput.value.trim();
+            if (q && !lastQueryState?.hadResults) {
+                runQuery(q, { pushHistory: false, showSuggestions: false });
             }
-
-            // Hydrate Stage 2 in background
-            ensureLangFull(code);
-        })().catch((e) => {
-            console.error(`Stage 1 load failed (${code}):`, e);
-            slot.stage = 'error';
-            slot.stage1Promise = null;
-            syncSwitcherUi();
-            if (activeLang === code) syncStatusForActiveLang();
-        });
-    }
+        }
+        ensureLangFull(code);
+        return slot;
+    })().catch((err) => {
+        console.error(`Stage 1 load failed (${code}):`, err);
+        slot.stage = 'error';
+        slot.stage1Promise = null;
+        if (activeLang === code) {
+            setStatus(`Could not load ${getCfg(code).name} dictionary.`, 'error', { retryAction: 'retry-stage1' });
+        }
+        throw err;
+    });
 
     return slot.stage1Promise;
 }
 
 function ensureLangFull(code) {
-    const slot = langCache[code];
-    if (!slot || slot.stage === 'full' || slot.stage2Promise) return slot?.stage2Promise;
-    slot.stage = 'loading2';
-    if (activeLang === code) syncStatusForActiveLang();
+    const slot = getSlot(code);
+    if (slot.stage === 'full' || slot.stage2Promise) return slot.stage2Promise;
+    if (slot.stage !== 'stage1') return null;
 
+    slot.stage = 'loading2';
     slot.stage2Promise = (async () => {
-        const [fullDict, fullForms, audioData] = await Promise.all([
-            fetchGzip(`data/${code}-dict.json.gz`),
-            fetchGzip(`data/${code}-forms.json.gz`),
-            fetchGzip(`data/${code}-form-audio.json.gz`).catch(() => ({}))
+        await ensureManifest();
+        const [fullDict, fullForms, audioMap] = await Promise.all([
+            fetchGzJson(resolveDataUrl(code, 'dict')),
+            fetchGzJson(resolveDataUrl(code, 'forms')),
+            fetchGzJson(resolveDataUrl(code, 'formAudio')).catch(() => ({})),
         ]);
         slot.dict = fullDict;
-        slot.formIndex = fullForms.forms;
-        slot.formAudio = audioData || {};
-        buildSlotIndices(slot);
+        slot.formIndex = fullForms.forms || fullForms || {};
+        slot.formAudio = audioMap || {};
+        buildSlotIndices(slot, { rebuildEn: false });
         slot.stage = 'full';
+        slot.stage2Promise = null;
 
         if (activeLang === code) {
-            activateLangSlot(slot);
-            syncStatusForActiveLang();
-            const activeQ = search.value.trim();
-            if (activeQ && lastSearchMeta && lastSearchMeta.query === activeQ && lastSearchMeta.incomplete) {
-                runQueryFromUI(activeQ, { pushHistory: false, allowSuggestions: false });
-            } else if (activeQ && suggestions.classList.contains('visible')) {
-                showSuggestions(getSuggestions(activeQ));
+            // Only clear status or re-run if the user's current query had NO results yet.
+            // Never disrupt an open entry/conjugation table while the user is reading.
+            setStatus('');
+            const q = searchInput.value.trim();
+            if (q && lastQueryState && lastQueryState.query === q && !lastQueryState.hadResults) {
+                runQuery(q, { pushHistory: false, showSuggestions: false });
             }
         }
-    })().catch((e) => {
-        console.error(`Stage 2 load failed (${code}):`, e);
+        return slot;
+    })().catch((err) => {
+        console.error(`Stage 2 load failed (${code}):`, err);
+        // Critical P0 fix: reset stage back to 'stage1' so retry works and spinner never sticks.
+        slot.stage = 'stage1';
         slot.stage2Promise = null;
         if (activeLang === code) {
-            setStatus(`Core 10k ${getLangCfg(code).name} dictionary ready (full unavailable)`, 'subtle');
+            setStatus(`Core 10k ${getCfg(code).name} dictionary ready — full dictionary offline.`, 'error', { retryAction: 'retry-stage2' });
         }
+        return null;
     });
 
     return slot.stage2Promise;
 }
 
-function switchDictionaryLanguage(code, { pushHistory = true, nextQuery = undefined, nextMode = undefined } = {}) {
-    if (!LANG_CONFIG[code]) return;
-    const prevEffectiveMode = lastSearchMeta?.effectiveMode || null;
-    const prevQuery = search.value.trim();
-    const changed = code !== activeLang;
+function syncSwitcherUi() {
+    langSwitcher.querySelectorAll('.lang-seg').forEach((btn) => {
+        const isCurrent = btn.dataset.dictLang === activeLang;
+        btn.classList.toggle('active', isCurrent);
+        btn.setAttribute('aria-checked', isCurrent ? 'true' : 'false');
+        btn.tabIndex = isCurrent ? 0 : -1;
+        if (!isCurrent && document.activeElement === btn) btn.blur();
+    });
+}
 
-    activeLang = code;
-    try { localStorage.setItem(STORAGE_DICT_LANG, activeLang); } catch (_) {}
-
-    if (activeAudio) {
-        activeAudio.pause();
-        activeAudio = null;
+function syncModeUi({ persist = false } = {}) {
+    const cfg = getCfg(activeLang);
+    let label = 'Auto';
+    let placeholder = `Search ${cfg.name} or English, or paste a sentence…`;
+    if (langMode === 'target') {
+        label = `${cfg.short}→EN`;
+        placeholder = `Search ${cfg.name} words or paste a sentence…`;
+    } else if (langMode === 'en') {
+        label = `EN→${cfg.short}`;
+        placeholder = `Search English to ${cfg.name}…`;
     }
-    hideConjTooltip();
+    langToggle.innerHTML = `${escapeHtml(label)} <span aria-hidden="true">▾</span>`;
+    langToggle.setAttribute('aria-label', `Search direction: ${label}. Press Alt+M to change`);
+    searchInput.placeholder = placeholder;
+    if (persist) {
+        try { localStorage.setItem(STORAGE.mode, langMode); } catch (_) {}
+    }
+}
+
+function setLangMode(nextMode, { persist = true, rerun = false } = {}) {
+    langMode = nextMode;
+    syncModeUi({ persist });
+    if (rerun) {
+        const q = searchInput.value.trim();
+        if (q) runQuery(q, { pushHistory: false, showSuggestions: false });
+    }
+}
+
+function cycleLangMode() {
+    const order = ['auto', 'target', 'en'];
+    const next = order[(order.indexOf(langMode) + 1) % order.length];
+    setLangMode(next, { persist: true, rerun: true });
+    const q = searchInput.value.trim();
+    updateUrl(q, langMode, false);
+}
+
+function clearResultsView({ toHome = true } = {}) {
+    stopAllAudio();
+    closeAudioPopover();
     hideSuggestions();
+    resultEl.innerHTML = '';
     renderedEntries.clear();
-    conjTooltips.clear();
+    lastQueryState = null;
+    if (toHome) {
+        searchContainer.classList.remove('has-results');
+        renderHomeHelpers();
+    }
+}
 
-    if (nextMode !== undefined) setLangMode(nextMode);
-    else setLangMode(langMode); // refresh toggle label + placeholder for new language
+async function switchDictionaryLanguage(code, { pushHistory = true, keepQuery = true, nextQuery = undefined, nextMode = undefined, persistLang = true } = {}) {
+    if (code !== 'fr' && code !== 'es') return;
+    stopAllAudio();
+    closeAudioPopover();
+    hideSuggestions();
 
+    const queryToKeep = nextQuery !== undefined ? nextQuery : (keepQuery ? searchInput.value.trim() : '');
+    const changed = activeLang !== code;
+    activeLang = code;
+    if (persistLang) {
+        try { localStorage.setItem(STORAGE.dictLang, code); } catch (_) {}
+    }
+    if (changed) resetDrillScore();
+
+    if (nextMode !== undefined) setLangMode(nextMode, { persist: false });
+    else syncModeUi({ persist: false });
     syncSwitcherUi();
-    renderRecentBar();
+    renderHomeHelpers();
 
-    const slot = langCache[code];
-    activateLangSlot(slot);
-    syncStatusForActiveLang();
+    searchInput.value = queryToKeep;
+    syncClearButton();
+    updateUrl(queryToKeep, langMode, pushHistory);
 
-    const applyPostSwitchQuery = () => {
-        if (activeLang !== code) return;
-        if (nextQuery !== undefined) {
-            search.value = nextQuery;
-            syncClearButton();
-            if (nextQuery) runQueryFromUI(nextQuery, { pushHistory, allowSuggestions: false });
-            else {
-                result.innerHTML = '';
-                lastSearchMeta = null;
-                container.classList.remove('has-results');
-                updateUrl('', langMode, pushHistory);
-            }
-            return;
-        }
-
-        if (!changed) return;
-
-        // If user searched an English word (or a cognate valid in the new language), seamlessly translate it!
-        if (prevQuery && (langMode === 'en' || prevEffectiveMode === 'en' || findAllWords(prevQuery).length > 0 || findAllForms(prevQuery).length > 0)) {
-            runQueryFromUI(prevQuery, { pushHistory, allowSuggestions: false });
+    const slot = getSlot(code);
+    if (slot.stage === 'stage1' || slot.stage === 'loading2' || slot.stage === 'full') {
+        if (slot.stage === 'stage1') ensureLangFull(code);
+        setStatus('');
+        if (queryToKeep) {
+            runQuery(queryToKeep, { pushHistory: false, showSuggestions: false });
         } else {
-            resetToHome(pushHistory);
+            clearResultsView({ toHome: true });
+        }
+        return;
+    }
+
+    // Preserve the query while loading the new language cleanly.
+    clearResultsView({ toHome: !queryToKeep });
+    if (queryToKeep) searchContainer.classList.add('has-results');
+    try {
+        await ensureLangLoaded(code);
+        if (activeLang === code) {
+            const currentQ = searchInput.value.trim();
+            if (currentQ) runQuery(currentQ, { pushHistory: false, showSuggestions: false });
+            else clearResultsView({ toHome: true });
+        }
+    } catch (_) {}
+}
+
+// --- Lookup, Stemming & Ranking Engine ---
+
+function findWordsInSlot(slot, query) {
+    const words = slot.dict?.words;
+    if (!words) return [];
+    const low = query.toLowerCase();
+    const norm = normalize(low);
+    const out = [];
+    const seen = new Set();
+
+    const addKey = (k, isAlt) => {
+        if (seen.has(k) || !words[k]) return;
+        seen.add(k);
+        for (const entry of words[k]) {
+            out.push({ key: k, entry, isAlt, exact: k === low });
         }
     };
 
-    if (slot.stage === 'stage1' || slot.stage === 'loading2' || slot.stage === 'full') {
-        applyPostSwitchQuery();
-    } else {
-        result.innerHTML = '';
-        lastSearchMeta = null;
-        if (nextQuery !== undefined) {
-            search.value = nextQuery;
-            syncClearButton();
-        } else if (changed && prevQuery && langMode !== 'en' && prevEffectiveMode !== 'en') {
-            search.value = '';
-            syncClearButton();
-            container.classList.remove('has-results');
+    if (words[low]) addKey(low, false);
+    const normMatches = readNormValues(slot.wordNormMap, norm);
+    for (const k of normMatches) addKey(k, k !== low);
+    return out;
+}
+
+function stripSpanishEnclitic(slot, formLow) {
+    // Deterministic fallback for Spanish combined clitics (dame, dímelo, hazlo, vámonos, siéntate)
+    if (slot.code !== 'es' || formLow.length < 4) return [];
+    const enclitics = [
+        'melo', 'mela', 'melos', 'melas', 'telo', 'tela', 'telos', 'telas',
+        'selo', 'sela', 'selos', 'selas', 'noslo', 'nosla', 'noslos', 'noslas',
+        'me', 'te', 'se', 'lo', 'la', 'los', 'las', 'le', 'les', 'nos', 'os',
+    ];
+    const deaccent = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const results = [];
+    for (const cl of enclitics) {
+        if (!formLow.endsWith(cl)) continue;
+        const base = formLow.slice(0, -cl.length);
+        if (base.length < 2) continue;
+        const candidates = [base, deaccent(base)];
+        if (cl === 'nos' && base.endsWith('mo')) candidates.push(base + 's', deaccent(base) + 's');
+        for (const cand of candidates) {
+            if (slot.formIndex[cand]) {
+                for (const lem of slot.formIndex[cand]) {
+                    if (!results.includes(lem)) results.push(lem);
+                }
+            } else {
+                const normHits = readNormValues(slot.formNormMap, normalize(cand));
+                for (const fk of normHits) {
+                    for (const lem of (slot.formIndex[fk] || [])) {
+                        if (!results.includes(lem)) results.push(lem);
+                    }
+                }
+            }
         }
-        updateUrl(search.value.trim(), langMode, pushHistory);
-        ensureLangLoaded(code).then(() => {
-            if (activeLang === code && isReady) applyPostSwitchQuery();
-        });
+        if (results.length) break;
     }
+    return results;
 }
 
-// --- Persistence & URL Routing ---
+function findFormsInSlot(slot, query) {
+    const low = query.toLowerCase();
+    const norm = normalize(low);
+    const exactLemmas = [];
+    const altLemmas = [];
+    const seen = new Set();
 
-function loadPersistedState() {
-    try {
-        const rawSaved = JSON.parse(localStorage.getItem(STORAGE_SAVED) || '[]');
-        savedWords = Array.isArray(rawSaved)
-            ? rawSaved.map(item => ({ ...item, lang: item.lang === 'es' ? 'es' : 'fr' }))
-            : [];
-    } catch (_) { savedWords = []; }
-
-    try {
-        const rawRecent = JSON.parse(localStorage.getItem(STORAGE_RECENT) || 'null');
-        if (Array.isArray(rawRecent)) {
-            // Migrate legacy flat French recent array
-            recentByLang = { fr: rawRecent.slice(0, 8), es: [] };
-        } else if (rawRecent && typeof rawRecent === 'object') {
-            recentByLang = {
-                fr: Array.isArray(rawRecent.fr) ? rawRecent.fr.slice(0, 8) : [],
-                es: Array.isArray(rawRecent.es) ? rawRecent.es.slice(0, 8) : [],
-            };
+    const add = (target, list) => {
+        for (const lem of (list || [])) {
+            if (seen.has(lem)) continue;
+            seen.add(lem);
+            target.push(lem);
         }
-    } catch (_) { recentByLang = { fr: [], es: [] }; }
+    };
 
-    updateSavedCount();
-    renderRecentBar();
-}
-
-function saveSavedWords() {
-    try { localStorage.setItem(STORAGE_SAVED, JSON.stringify(savedWords)); } catch (_) {}
-    updateSavedCount();
-}
-
-function updateSavedCount() {
-    savedCountEl.textContent = savedWords.length > 0 ? String(savedWords.length) : '';
-}
-
-function isWordSaved(word, lang = activeLang) {
-    const key = word.toLowerCase();
-    return savedWords.some(item => (item.lang || 'fr') === lang && item.word.toLowerCase() === key);
-}
-
-function toggleSaveEntry(entry, lang = activeLang) {
-    const key = entry.word.toLowerCase();
-    const idx = savedWords.findIndex(item => (item.lang || 'fr') === lang && item.word.toLowerCase() === key);
-    if (idx >= 0) {
-        savedWords.splice(idx, 1);
-    } else {
-        const firstSense = entry.senses?.[0];
-        const firstEx = firstSense?.examples?.[0];
-        savedWords.unshift({
-            lang,
-            word: entry.word,
-            pos: entry.pos || '',
-            gender: entry.gender || '',
-            ipa: entry.ipa || '',
-            gloss: firstSense?.gloss || '',
-            example: firstEx ? `${firstEx.text}${firstEx.en ? ' — ' + firstEx.en : ''}` : '',
-            savedAt: Date.now()
-        });
+    if (slot.formIndex[low]) add(exactLemmas, slot.formIndex[low]);
+    const normKeys = readNormValues(slot.formNormMap, norm);
+    for (const fk of normKeys) {
+        if (fk !== low) add(altLemmas, slot.formIndex[fk]);
     }
-    saveSavedWords();
-    const savedNow = isWordSaved(entry.word, lang);
-    result.querySelectorAll('[data-action="toggle-star"]').forEach(btn => {
-        if ((btn.dataset.word || '').toLowerCase() === key && (btn.dataset.lang || activeLang) === lang) {
-            btn.classList.toggle('starred', savedNow);
-            btn.textContent = savedNow ? '★' : '☆';
-            btn.setAttribute('aria-pressed', savedNow ? 'true' : 'false');
-        }
-    });
-    if (savedModal.classList.contains('open')) renderSavedModal();
+    if (!exactLemmas.length && !altLemmas.length && slot.code === 'es') {
+        add(exactLemmas, stripSpanishEnclitic(slot, low));
+    }
+    return { exactLemmas, altLemmas };
 }
 
-function recordRecentSearch(query, mode) {
-    const clean = query.trim();
-    if (!clean || clean.length > 60) return;
-    const list = recentByLang[activeLang] || [];
-    const filtered = list.filter(r => r.query.toLowerCase() !== clean.toLowerCase());
-    filtered.unshift({ query: clean, mode: mode || langMode });
-    if (filtered.length > 8) filtered.length = 8;
-    recentByLang[activeLang] = filtered;
-    try { localStorage.setItem(STORAGE_RECENT, JSON.stringify(recentByLang)); } catch (_) {}
-    renderRecentBar();
+function getEnglishStemCandidates(word) {
+    const out = [];
+    if (IRREGULAR_EN_FORMS[word]) out.push(IRREGULAR_EN_FORMS[word]);
+    if (word.endsWith('ies') && word.length > 4) out.push(word.slice(0, -3) + 'y');
+    if (word.endsWith('es') && word.length > 3) out.push(word.slice(0, -2), word.slice(0, -1));
+    if (word.endsWith('s') && !word.endsWith('ss') && word.length > 3) out.push(word.slice(0, -1));
+    if (word.endsWith('ied') && word.length > 4) out.push(word.slice(0, -3) + 'y');
+    if (word.endsWith('ed') && word.length > 4) {
+        const stem = word.slice(0, -2);
+        out.push(stem, stem + 'e');
+        if (stem.length >= 2 && stem[stem.length - 1] === stem[stem.length - 2]) out.push(stem.slice(0, -1));
+    }
+    if (word.endsWith('ing') && word.length > 5) {
+        const stem = word.slice(0, -3);
+        out.push(stem, stem + 'e');
+        if (stem.length >= 2 && stem[stem.length - 1] === stem[stem.length - 2]) out.push(stem.slice(0, -1));
+    }
+    if (word.endsWith('ier') && word.length > 4) out.push(word.slice(0, -3) + 'y');
+    if (word.endsWith('iest') && word.length > 5) out.push(word.slice(0, -4) + 'y');
+    return [...new Set(out)];
 }
 
-function renderRecentBar() {
-    const list = recentByLang[activeLang] || [];
-    if (list.length === 0) {
-        recentBar.innerHTML = '';
-        return;
+function resolveEnglishQuery(slot, query) {
+    const low = query.toLowerCase().trim();
+    const enIndex = slot.enIndex;
+    if (!enIndex || !low) return null;
+
+    // P1 fix: NEVER overwrite a real English dictionary headword with a stem (fixes seed, butter, news, bed).
+    if (enIndex[low]?.length) {
+        return { words: enIndex[low], stemmedFrom: null, canonical: low };
     }
-    let html = '<span class="recent-label">Recent:</span>';
-    for (const item of list) {
-        html += `<button type="button" class="recent-chip" data-recent-q="${escapeHtml(item.query)}">${escapeHtml(item.query)}</button>`;
+    const stripped = low.replace(/^to\s+/, '');
+    if (stripped !== low && enIndex[stripped]?.length) {
+        return { words: enIndex[stripped], stemmedFrom: low, canonical: stripped };
     }
-    html += '<button type="button" class="recent-clear" id="clearRecentBtn" title="Clear recent searches">clear</button>';
-    recentBar.innerHTML = html;
-}
-
-function serializeLangModeParam(mode, dictLang = activeLang) {
-    if (mode === 'en') return 'en';
-    if (mode === 'target' || mode === 'fr' || mode === 'es') return dictLang;
-    return '';
-}
-
-function updateUrl(query, mode, push = false) {
-    const url = new URL(window.location.href);
-    if (activeLang === 'es') url.searchParams.set('l', 'es');
-    else url.searchParams.delete('l');
-
-    if (query) url.searchParams.set('q', query);
-    else url.searchParams.delete('q');
-
-    const serialized = serializeLangModeParam(mode, activeLang);
-    if (serialized) url.searchParams.set('lang', serialized);
-    else url.searchParams.delete('lang');
-
-    const next = url.pathname + url.search + url.hash;
-    const current = window.location.pathname + window.location.search + window.location.hash;
-    if (next === current) return;
-    if (push) history.pushState({ l: activeLang, q: query, lang: mode }, '', next);
-    else history.replaceState({ l: activeLang, q: query, lang: mode }, '', next);
-}
-
-function syncClearButton() {
-    clearBtn.classList.toggle('visible', search.value.length > 0);
-}
-
-function resetToHome(pushHistory = true) {
-    search.value = '';
-    syncClearButton();
-    hideSuggestions();
-    hideConjTooltip();
-    result.innerHTML = '';
-    renderedEntries.clear();
-    conjTooltips.clear();
-    lastSearchMeta = null;
-    container.classList.remove('has-results');
-    updateUrl('', langMode, pushHistory);
-    search.focus();
-}
-
-// --- Lookup & Auto-Detect Engine ---
-
-function findAllWords(query) {
-    return wordNormMap.get(normalize(query)) || [];
-}
-
-function findAllForms(query) {
-    const hit = formNormMap.get(normalize(query));
-    if (!hit) return [];
-    return typeof hit === 'string' ? [hit] : hit;
-}
-
-function bestFrRank(targetList) {
-    if (!targetList || targetList.length === 0) return 1e9;
-    let best = 1e9;
-    for (let i = 0; i < Math.min(3, targetList.length); i++) {
-        const r = wordRank.has(targetList[i]) ? wordRank.get(targetList[i]) : 1e9;
-        if (r < best) best = r;
-    }
-    return best;
-}
-
-function getTargetQueryBestRank(query) {
-    let best = 1e9;
-    const words = findAllWords(query);
-    for (const w of words) {
-        const entries = dict.words[w];
-        if (entries && entries.some(e => !isAltOrNonstandard(e))) {
-            const r = wordRank.has(w) ? wordRank.get(w) : 1e9;
-            if (r < best) best = r;
-        }
-    }
-    const forms = findAllForms(query);
-    for (const f of forms) {
-        for (const lem of formIndex[f] || []) {
-            const r = wordRank.has(lem) ? wordRank.get(lem) : 1e9;
-            if (r < best) best = r;
-        }
-    }
-    return best;
-}
-
-function findEnglishStem(q) {
-    const candidates = [];
-    let isDoubledIng = false;
-    if (EN_IRREGULARS[q]) candidates.push(EN_IRREGULARS[q]);
-
-    if (q.endsWith('ies') && q.length > 4) candidates.push(q.slice(0, -3) + 'y');
-    if (q.endsWith('ied') && q.length > 4) candidates.push(q.slice(0, -3) + 'y');
-    if (q.endsWith('ier') && q.length > 4) candidates.push(q.slice(0, -3) + 'y');
-    if (q.endsWith('iest') && q.length > 5) candidates.push(q.slice(0, -4) + 'y');
-    if (q.endsWith('ves') && q.length > 4) {
-        candidates.push(q.slice(0, -3) + 'f', q.slice(0, -3) + 'fe');
-    }
-    if (q.endsWith('es') && q.length > 3) {
-        candidates.push(q.slice(0, -2), q.slice(0, -1));
-    }
-    if (q.endsWith('s') && !q.endsWith('ss') && q.length > 2) {
-        candidates.push(q.slice(0, -1));
-    }
-    if (q.endsWith('ing') && q.length > 4) {
-        const stem = q.slice(0, -3);
-        if (stem.length >= 2 && stem[stem.length - 1] === stem[stem.length - 2]) {
-            candidates.push(stem.slice(0, -1));
-            isDoubledIng = true;
-        }
-        candidates.push(stem, stem + 'e');
-    }
-    if (q.endsWith('ed') && q.length > 3) {
-        const stem = q.slice(0, -2);
-        if (stem.length >= 2 && stem[stem.length - 1] === stem[stem.length - 2]) {
-            candidates.push(stem.slice(0, -1));
-        }
-        candidates.push(stem, stem + 'e');
-    }
-    if (q.endsWith('er') && q.length > 3) {
-        const stem = q.slice(0, -2);
-        if (stem.length >= 2 && stem[stem.length - 1] === stem[stem.length - 2]) {
-            candidates.push(stem.slice(0, -1));
-        }
-        candidates.push(stem, stem + 'e');
-    }
-    if (q.endsWith('est') && q.length > 4) {
-        const stem = q.slice(0, -3);
-        if (stem.length >= 2 && stem[stem.length - 1] === stem[stem.length - 2]) {
-            candidates.push(stem.slice(0, -1));
-        }
-        candidates.push(stem, stem + 'e');
-    }
-
-    for (const cand of candidates) {
-        if (cand.length >= 2 && cand !== q && enFrIndex[cand]) {
-            return { stem: cand, isIrregular: cand === EN_IRREGULARS[q], isDoubledIng };
+    for (const cand of getEnglishStemCandidates(stripped)) {
+        if (enIndex[cand]?.length) {
+            return { words: enIndex[cand], stemmedFrom: low, canonical: cand };
         }
     }
     return null;
 }
 
-function resolveEnglishQuery(rawQuery) {
-    if (!enFrIndex) return null;
-    let cleaned = rawQuery.trim().toLowerCase();
-    if (cleaned.startsWith('to ') && cleaned.length > 3) {
-        const bare = cleaned.slice(3).trim();
-        if (enFrIndex[bare]) {
-            return { matched: bare, stemmedFrom: rawQuery.trim(), results: enFrIndex[bare] };
-        }
-        cleaned = bare;
-    }
-
-    if (/\s/.test(cleaned)) return null;
-    const q = cleaned.replace(/[^a-z]/g, '');
-    if (!q || q !== cleaned) return null;
-
-    const exact = enFrIndex[q];
-    const stemInfo = findEnglishStem(q);
-
-    if (!exact) {
-        if (stemInfo) {
-            return { matched: stemInfo.stem, stemmedFrom: rawQuery.trim(), results: enFrIndex[stemInfo.stem] };
-        }
-        return null;
-    }
-
-    if (stemInfo) {
-        const stemResults = enFrIndex[stemInfo.stem];
-        const exactRank = bestFrRank(exact);
-        const stemRank = bestFrRank(stemResults);
-
-        if (stemInfo.isIrregular || (exactRank > 1500 && stemRank < 1500)) {
-            const merged = [...stemResults];
-            for (const w of exact) {
-                if (!merged.includes(w) && merged.length < 10) merged.push(w);
-            }
-            return { matched: stemInfo.stem, stemmedFrom: rawQuery.trim(), results: merged };
-        }
-
-        if (stemInfo.isDoubledIng) {
-            const merged = [...exact.slice(0, 5)];
-            for (const w of stemResults.slice(0, 4)) {
-                if (!merged.includes(w)) merged.push(w);
-            }
-            return { matched: q, stemmedFrom: null, results: merged };
-        }
-    }
-
-    return { matched: q, stemmedFrom: null, results: exact };
-}
-
-function hasMeaningfulEnglishAlt(query, enResolved) {
-    if (!enResolved || !enResolved.results.length) return false;
-    const qNorm = normalize(query);
-    const nonSelf = enResolved.results.filter(w => normalize(w) !== qNorm);
-    if (nonSelf.length === 0) return false;
-    return nonSelf.slice(0, 3).some(w => (wordRank.has(w) ? wordRank.get(w) : 1e9) < 5000);
-}
-
-function classifyAutoQuery(query) {
+function isSentenceQuery(slot, query) {
+    if (langMode === 'en') return false;
     const trimmed = query.trim();
-    const hasSpace = /\s/.test(trimmed);
-    const cfg = getLangCfg();
+    const tokens = trimmed.match(/[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*/gu) || [];
+    if (tokens.length < 2) return false;
+    // Exact dictionary phrase (e.g. "pomme de terre", "par cœur", "por favor") is NOT a sentence.
+    if (slot.dict?.words?.[trimmed.toLowerCase()]) return false;
+    if (langMode === 'auto' && slot.enIndex?.[trimmed.toLowerCase()]) return false;
 
-    const targetWords = findAllWords(trimmed);
-    const targetForms = findAllForms(trimmed);
-    const hasTargetDirect = targetWords.length > 0;
-    const hasTarget = hasTargetDirect || targetForms.length > 0;
-
-    if (hasSpace) {
-        if (hasTargetDirect) return { mode: 'target', alt: null };
-        if (/^to\s+[a-z]+$/i.test(trimmed)) {
-            const enRes = resolveEnglishQuery(trimmed);
-            if (enRes) return { mode: 'en', alt: null };
+    // P1 fix: prevent 2-word English phrases ("a dog", "the house") from triggering target sentence glossing.
+    if (tokens.length === 2) {
+        const low0 = tokens[0].toLowerCase();
+        const low1 = tokens[1].toLowerCase();
+        if (EN_STOPWORDS.has(low0) && slot.enIndex?.[low1]?.length) {
+            // Check if token 1 is genuinely a target-language word with stronger rank; if not, it's English.
+            if (!slot.dict?.words?.[low1] && !slot.formIndex?.[low1]) return false;
         }
-        const tokens = tokenizeSentence(trimmed);
-        if (tokens.length >= 2) {
-            const resolvedCount = tokens.filter(t => resolveSentenceToken(t).found).length;
-            if (resolvedCount >= 2 || (tokens.length === 2 && resolvedCount >= 1)) {
-                return { mode: 'sentence', alt: null };
-            }
-        }
-        return { mode: 'target', alt: null };
     }
 
-    if (cfg.diacriticRe.test(trimmed) && hasTarget) {
-        return { mode: 'target', alt: null };
-    }
-
-    const enRes = resolveEnglishQuery(trimmed);
-    const hasEn = !!(enRes && enRes.results.length > 0);
-
-    if (hasTarget && !hasEn) return { mode: 'target', alt: null };
-    if (hasEn && !hasTarget) return { mode: 'en', alt: null };
-    if (!hasTarget && !hasEn) return { mode: 'target', alt: null };
-
-    const targetRank = getTargetQueryBestRank(trimmed);
-    const enTop1Rank = wordRank.has(enRes.results[0]) ? wordRank.get(enRes.results[0]) : 1e9;
-
-    if (targetRank < 2500) {
-        const alt = hasMeaningfulEnglishAlt(trimmed, enRes)
-            ? { lang: 'en', preview: enRes.results.filter(w => normalize(w) !== normalize(trimmed)).slice(0, 3) }
-            : null;
-        return { mode: 'target', alt };
-    }
-
-    if (enTop1Rank < targetRank) {
-        const previewKey = targetWords[0] || formIndex?.[targetForms[0]]?.[0];
-        const entry = previewKey ? dict.words[previewKey]?.[0] : null;
-        const alt = entry && !isAltOrNonstandard(entry)
-            ? { lang: 'target', word: entry.word, pos: entry.pos, gloss: entry.senses?.[0]?.gloss || '' }
-            : null;
-        return { mode: 'en', alt };
-    }
-
-    const alt = hasMeaningfulEnglishAlt(trimmed, enRes)
-        ? { lang: 'en', preview: enRes.results.filter(w => normalize(w) !== normalize(trimmed)).slice(0, 3) }
-        : null;
-    return { mode: 'target', alt };
-}
-
-// --- Rendering Helpers ---
-
-function renderFrequencyBadge(word) {
-    const rank = wordRank.get(word.toLowerCase());
-    if (rank === undefined) return '';
-    const langName = getLangCfg().name;
-    if (rank < 500) return `<span class="freq-badge tier-core" title="Among the 500 most common ${langName} words">Top 500</span>`;
-    if (rank < 2000) return `<span class="freq-badge tier-common" title="Among the 2,000 most common ${langName} words">Top 2k</span>`;
-    if (rank < 5000) return `<span class="freq-badge tier-mid" title="Among the 5,000 most common ${langName} words">Top 5k</span>`;
-    if (rank < 10000) return `<span class="freq-badge tier-mid" title="Among the 10,000 most common ${langName} words">Top 10k</span>`;
-    return '';
-}
-
-function formatInflectionTag(tags) {
-    if (!tags || tags.length === 0) return '';
-    const s = new Set(tags);
-    const parts = [];
-    if (s.has('comparative')) return 'comp.';
-    const bothGenders = s.has('m') && s.has('f');
-    if (!bothGenders) {
-        if (s.has('m')) parts.push('m');
-        if (s.has('f')) parts.push('f');
-    }
-    if (s.has('plural')) parts.push('pl');
-    else if (s.has('singular') && s.has('before-vowel')) parts.push('sg');
-    if (s.has('before-vowel')) parts.push('(vowel)');
-    return parts.join('.');
-}
-
-function renderInflections(entry) {
-    if (entry.pos !== 'noun' && entry.pos !== 'adj') return '';
-    if (!entry.forms || entry.forms.length === 0) return '';
-
-    const skipTags = new Set(['alternative', 'nonstandard', 'obsolete', 'archaic', 'dated', 'rare', 'misspelling', 'diminutive', 'augmentative', 'superlative']);
-    const items = [];
-    const seen = new Set();
-
-    for (const f of entry.forms) {
-        const form = (f.form || '').trim();
-        const tags = f.tags || [];
-        if (!form || form === '-') continue;
-        if (tags.some(t => skipTags.has(t))) continue;
-        if (form.toLowerCase() === entry.word.toLowerCase() && !tags.includes('plural')) continue;
-        const label = formatInflectionTag(tags);
-        if (!label) continue;
-        const key = `${label}:${form.toLowerCase()}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        items.push({ label, form, ipa: f.ipa || '' });
-        if (items.length >= 6) break;
-    }
-
-    if (items.length === 0) return '';
-
-    const chips = items.map(it => {
-        const audioUrl = formAudio?.[it.form.toLowerCase()];
-        const titleParts = [];
-        if (it.ipa) titleParts.push(it.ipa);
-        if (audioUrl) titleParts.push('Click to play');
-        const titleAttr = titleParts.length ? ` title="${escapeHtml(titleParts.join(' · '))}"` : '';
-        const audioAttrs = audioUrl
-            ? ` class="infl-form has-audio" data-action="play-audio" data-audio="${escapeHtml(audioUrl)}"`
-            : ' class="infl-form"';
-        return `<span class="infl-item"><span class="infl-tag">${escapeHtml(it.label)}</span><span${audioAttrs}${titleAttr}>${escapeHtml(it.form)}</span></span>`;
-    }).join('');
-
-    return `<div class="inflections" aria-label="Inflections">${chips}</div>`;
-}
-
-function renderClickableExample(text) {
-    if (!text) return '';
-    const tokenRe = /([a-zA-ZÀ-ÖØ-öø-ÿœæŒÆ]+(?:['’-][a-zA-ZÀ-ÖØ-öø-ÿœæŒÆ]+)*)/g;
-    let out = '';
-    let lastIdx = 0;
-    let m;
-
-    const wrapToken = (tok) => {
+    const cfg = getCfg(slot.code);
+    let targetHits = 0;
+    let enOnlyHits = 0;
+    for (const tok of tokens) {
         const low = tok.toLowerCase();
-        if (dict?.words?.[low]) {
-            return `<span class="ex-word" data-action="lookup-target" data-word="${escapeHtml(tok)}">${escapeHtml(tok)}</span>`;
-        }
-        if (activeLang === 'fr') {
-            const elision = tok.match(FR_ELISION_RE);
-            if (elision) {
-                const pre = tok.slice(0, elision[1].length + 1);
-                const rest = elision[2];
-                return `<span class="ex-word" data-action="lookup-target" data-word="${escapeHtml(pre.replace('’', "'"))}">${escapeHtml(pre)}</span><span class="ex-word" data-action="lookup-target" data-word="${escapeHtml(rest)}">${escapeHtml(rest)}</span>`;
-            }
-        }
-        return `<span class="ex-word" data-action="lookup-target" data-word="${escapeHtml(tok)}">${escapeHtml(tok)}</span>`;
-    };
-
-    while ((m = tokenRe.exec(text)) !== null) {
-        if (m.index > lastIdx) out += escapeHtml(text.slice(lastIdx, m.index));
-        out += wrapToken(m[0]);
-        lastIdx = tokenRe.lastIndex;
+        const isTarget = Boolean(
+            cfg.grammarGloss[low] ||
+            slot.dict?.words?.[low] ||
+            slot.formIndex?.[low] ||
+            (slot.code === 'fr' && FR_ELISION_RE.test(tok))
+        );
+        const isEn = Boolean(EN_STOPWORDS.has(low) || slot.enIndex?.[low]);
+        if (isTarget) targetHits++;
+        if (isEn && !isTarget) enOnlyHits++;
     }
-    if (lastIdx < text.length) out += escapeHtml(text.slice(lastIdx));
-    return out;
+    if (enOnlyHits > 0 && targetHits <= enOnlyHits) return false;
+    return targetHits >= Math.max(2, Math.ceil(tokens.length * 0.5));
 }
 
-function renderLexicalLinks(entry, entryId) {
-    const groups = [
-        { key: 'syn', label: 'Synonyms', cls: '' },
-        { key: 'ant', label: 'Antonyms', cls: ' ant' },
-        { key: 'der', label: 'Expressions', cls: '' },
-        { key: 'rel', label: 'Related', cls: '' },
-    ].filter(g => entry[g.key] && entry[g.key].length > 0);
+function classifyAutoQuery(slot, query) {
+    const low = query.toLowerCase().trim();
+    const targetWords = findWordsInSlot(slot, low);
+    const targetForms = findFormsInSlot(slot, low);
+    const hasTarget = targetWords.length > 0 || targetForms.exactLemmas.length > 0 || targetForms.altLemmas.length > 0;
+    const enRes = resolveEnglishQuery(slot, low);
+    const hasEn = Boolean(enRes && enRes.words.length > 0);
 
-    if (groups.length === 0) return '';
+    if (hasTarget && !hasEn) return { mode: 'target', altBanner: null };
+    if (!hasTarget && hasEn) return { mode: 'en', altBanner: null };
+    if (!hasTarget && !hasEn) return { mode: 'target', altBanner: null };
 
-    const INITIAL_LIMIT = 6;
-    let html = '<div class="lexical-links">';
-    for (const g of groups) {
-        const list = entry[g.key];
-        const rowId = `${entryId}-lex-${g.key}`;
-        html += `<div class="lex-row" id="${rowId}">`;
-        html += `<span class="lex-label">${g.label}</span>`;
-        list.forEach((w, idx) => {
-            const hiddenAttr = idx >= INITIAL_LIMIT ? ' style="display:none" data-lex-extra="1"' : '';
-            html += `<button type="button" class="lex-chip${g.cls}" data-action="lookup-target" data-word="${escapeHtml(w)}"${hiddenAttr}>${escapeHtml(w)}</button>`;
-        });
-        if (list.length > INITIAL_LIMIT) {
-            html += `<button type="button" class="lex-more-btn" data-action="expand-lex" data-row-id="${rowId}">+${list.length - INITIAL_LIMIT} more</button>`;
-        }
-        html += '</div>';
+    // Both exist (e.g. pain, red, chat, pan, house)
+    let bestTargetRank = Infinity;
+    for (const w of targetWords) {
+        if (w.exact) bestTargetRank = Math.min(bestTargetRank, getEntryRank(w.entry, slot, w.key));
     }
-    html += '</div>';
-    return html;
+    for (const lem of targetForms.exactLemmas) {
+        const r = slot.wordRank.get(lem);
+        if (typeof r === 'number') bestTargetRank = Math.min(bestTargetRank, r);
+    }
+
+    const topEnTarget = enRes.words[0];
+    const bestEnRank = slot.wordRank.get(topEnTarget) ?? Infinity;
+
+    // Prefer exact target match when it is common or accented; show one quiet alt banner if the other language is also common.
+    const hasAccent = normalize(low) !== low;
+    const enWins = !hasAccent && !targetWords.some((w) => w.exact) && !targetForms.exactLemmas.length
+        ? true
+        : (!hasAccent && bestEnRank < 2500 && bestTargetRank > bestEnRank * 4);
+
+    if (enWins) {
+        const targetPreview = targetWords[0]?.entry?.word || targetForms.exactLemmas[0];
+        const alt = bestTargetRank <= 5000 && targetPreview
+            ? { targetMode: 'target', label: `Also in ${getCfg(slot.code).name}: ${targetPreview}`, actionLabel: `View ${getCfg(slot.code).short}→EN` }
+            : null;
+        return { mode: 'en', altBanner: alt };
+    }
+
+    const alt = !enRes.stemmedFrom && bestEnRank <= 5000
+        ? { targetMode: 'en', label: `Also English: “${low}” → ${topEnTarget}`, actionLabel: `View EN→${getCfg(slot.code).short}` }
+        : null;
+    return { mode: 'target', altBanner: alt };
 }
 
-function renderAudioControls(entry) {
-    const cfg = getLangCfg();
-    if (entry.audio) {
-        if (entry.ra && Object.keys(entry.ra).length > 0) {
-            const primaryCode = entry.audioRegion || cfg.primaryRegion;
-            const primaryLabel = cfg.regionLabels[primaryCode] || primaryCode;
-            let html = `<button type="button" class="audio-btn region-btn" data-action="play-audio" data-audio="${escapeHtml(entry.audio)}" title="${escapeHtml(primaryLabel)} pronunciation">&#9658; ${escapeHtml(primaryCode)}</button>`;
-            for (const [region, url] of Object.entries(entry.ra)) {
-                const label = cfg.regionLabels[region] || region;
-                html += `<button type="button" class="audio-btn region-btn" data-action="play-audio" data-audio="${escapeHtml(url)}" title="${escapeHtml(label)} pronunciation">&#9658; ${escapeHtml(region)}</button>`;
-            }
-            return html;
-        }
-        return `<button type="button" class="audio-btn" data-action="play-audio" data-audio="${escapeHtml(entry.audio)}">&#9658; Play</button>`;
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        const bcp47 = activeLang === 'es' ? 'es-ES' : 'fr-FR';
-        return `<button type="button" class="audio-btn" data-action="speak-tts" data-text="${escapeHtml(entry.word)}" data-bcp47="${bcp47}" title="Pronounce via browser speech synthesis">&#9658; Play</button>`;
-    }
-    return '';
-}
+// --- Audio & TTS Engine (Offline-Resilient) ---
 
-function hasConjugatableForms(entry) {
-    if (entry.pos !== 'verb' || !entry.forms || entry.forms.length === 0) return false;
-    return entry.forms.some(f => {
-        const tags = f.tags || [];
-        return tags.includes('indicative') || tags.includes('subjunctive') || tags.includes('imperative');
-    });
-}
-
-function renderEntry(entry, { clickableWord = false, matchedForm = null } = {}) {
-    const entryId = 'entry-' + (++entryCounter);
-    const lang = activeLang;
-    renderedEntries.set(entryId, { entry, matchedForm, lang });
-
-    const saved = isWordSaved(entry.word, lang);
-    const langName = getLangCfg(lang).name;
-    const wordHtml = clickableWord
-        ? `<span class="word word-link" data-action="lookup-target" data-word="${escapeHtml(entry.word)}" title="View full ${langName} entry">${escapeHtml(entry.word)}</span>`
-        : `<span class="word">${escapeHtml(entry.word)}</span>`;
-
-    let html = `<div class="entry" id="${entryId}" data-word="${escapeHtml(entry.word.toLowerCase())}">`;
-    html += `<div class="entry-header">`;
-    html += wordHtml;
-    html += `<span class="pos">${escapeHtml(entry.pos)}</span>`;
-    if (entry.pos === 'noun' && entry.gender) {
-        html += `<span class="gender-tag">${escapeHtml(entry.gender)}</span>`;
-    }
-    html += renderFrequencyBadge(entry.word);
-    if (entry.ipa) {
-        html += `<span class="ipa">${escapeHtml(entry.ipa)}</span>`;
-    }
-    html += `<span class="header-actions">`;
-    html += renderAudioControls(entry);
-    if (hasConjugatableForms(entry)) {
-        html += `<button type="button" class="conjugate-btn" data-action="toggle-conjugation" data-entry-id="${entryId}" aria-expanded="false">Conjugate</button>`;
-    }
-    html += `</span>`;
-    html += `<button type="button" class="star-btn${saved ? ' starred' : ''}" data-action="toggle-star" data-entry-id="${entryId}" data-word="${escapeHtml(entry.word)}" data-lang="${lang}" aria-label="${saved ? 'Remove from saved' : 'Save word'}" aria-pressed="${saved ? 'true' : 'false'}" title="Save word (s)">${saved ? '★' : '☆'}</button>`;
-    html += `</div>`;
-
-    html += renderInflections(entry);
-
-    if (entry.senses) {
-        for (const sense of entry.senses) {
-            html += `<div class="sense">`;
-            if (sense.tags && sense.tags.length > 0) {
-                let displayTags = sense.tags;
-                if (entry.pos === 'noun' && entry.gender) {
-                    const hasBothGenders = sense.tags.includes('m') && sense.tags.includes('f');
-                    if (!hasBothGenders) displayTags = sense.tags.filter(t => t !== entry.gender);
-                }
-                if (displayTags.length > 0) {
-                    html += `<span class="pos">(${escapeHtml(displayTags.join(', '))}) </span>`;
-                }
-            }
-            html += `<span class="gloss">${escapeHtml(sense.gloss)}</span>`;
-            if (sense.examples) {
-                for (const ex of sense.examples) {
-                    html += `<div class="example">`;
-                    html += `<div class="example-fr">${renderClickableExample(ex.text)}</div>`;
-                    if (ex.en) html += `<div class="example-en">${escapeHtml(ex.en)}</div>`;
-                    html += `</div>`;
-                }
-            }
-            html += `</div>`;
-        }
-    }
-
-    html += renderLexicalLinks(entry, entryId);
-
-    if (entry.etymology) {
-        const etymId = 'etym-' + entryCounter;
-        const paras = entry.etymology.split('\n').filter(p => p.trim().length > 0);
-        if (paras.length > 1) {
-            html += `<div class="etymology">`;
-            html += `<div class="etymology-text"><p>${escapeHtml(paras[0])}<button type="button" id="${etymId}-btn" class="etymology-toggle" data-action="toggle-etym" data-etym-id="${etymId}" aria-label="Expand etymology">&#9660;</button></p></div>`;
-            html += `<div id="${etymId}" class="etymology-text etymology-extra hidden">`;
-            for (let i = 1; i < paras.length - 1; i++) html += `<p>${escapeHtml(paras[i])}</p>`;
-            html += `<p>${escapeHtml(paras[paras.length - 1])}<button type="button" id="${etymId}-btn2" class="etymology-toggle" style="display:none" data-action="toggle-etym" data-etym-id="${etymId}" aria-label="Collapse etymology">&#9650;</button></p>`;
-            html += `</div></div>`;
-        } else if (paras.length === 1) {
-            html += `<div class="etymology"><div class="etymology-text"><p>${escapeHtml(paras[0])}</p></div></div>`;
-        }
-    }
-
-    html += `</div>`;
-    return html;
-}
-
-// --- Sentence Breakdown (Interlinear Gloss — FR & ES) ---
-
-function tokenizeSentence(sentence) {
-    const rawTokens = sentence.match(/[a-zA-ZÀ-ÖØ-öø-ÿœæŒÆ]+(?:['’-][a-zA-ZÀ-ÖØ-öø-ÿœæŒÆ]+)*/g) || [];
-    const tokens = [];
-    for (const raw of rawTokens) {
-        const low = raw.toLowerCase().replace(/’/g, "'");
-        if (dict?.words?.[low] || formIndex?.[low]) {
-            tokens.push(raw);
-            continue;
-        }
-        if (activeLang === 'fr') {
-            const elision = raw.match(FR_ELISION_RE);
-            if (elision) {
-                tokens.push(raw.slice(0, elision[1].length + 1).replace('’', "'"));
-                tokens.push(elision[2]);
-                continue;
-            }
-        }
-        tokens.push(raw);
-    }
-    return tokens;
-}
-
-function shortenGloss(gloss) {
-    if (!gloss) return '';
-    let s = gloss.split(';')[0].trim();
-    if (s.length > 52) s = s.slice(0, 49).trim() + '…';
-    return s;
-}
-
-function formatCompactGramTags(tags) {
-    if (!tags || tags.length === 0) return '';
-    const s = new Set(tags);
-    const parts = [];
-    const person = s.has('first-person') ? '1' : s.has('second-person') ? '2' : s.has('third-person') ? '3' : '';
-    const num = s.has('singular') ? 'sg' : s.has('plural') ? 'pl' : '';
-    if (person || num) parts.push(person + num);
-    if (s.has('gerund')) parts.push('gerund');
-    else if (s.has('participle') && s.has('past')) parts.push('past part.');
-    else if (s.has('participle') && s.has('present')) parts.push('pres. part.');
-    else if (s.has('preterite')) parts.push('pret.');
-    else if (s.has('present')) parts.push('pres.');
-    else if (s.has('imperfect')) parts.push('imp.');
-    else if (s.has('future')) parts.push('fut.');
-    else if (s.has('conditional')) parts.push('cond.');
-    else if (s.has('historic')) parts.push('p.sim.');
-    else if (s.has('imperative')) parts.push('impér.');
-    if (s.has('subjunctive')) parts.push('subj.');
-    if (parts.length === 0) {
-        if (s.has('f')) parts.push('f');
-        if (s.has('m')) parts.push('m');
-    }
-    return parts.join(' ');
-}
-
-function resolveSentenceToken(token) {
-    const low = token.toLowerCase();
-    const gramMap = getLangCfg().grammarGloss;
-
-    const gram = gramMap[low];
-    if (gram && dict.words[gram.lookup]) {
-        return {
-            token,
-            found: true,
-            lookupKey: gram.lookup,
-            matchedForm: gram.matchedForm || null,
-            subtitle: gram.subtitle,
-            gloss: gram.gloss
-        };
-    }
-
-    const directKeys = findAllWords(low);
-    const stdDirect = directKeys.find(k => dict.words[k]?.some(e => !isAltOrNonstandard(e)));
-    const exactDirect = directKeys.includes(low) && dict.words[low]?.some(e => !isAltOrNonstandard(e)) ? low : stdDirect;
-
-    const formMatches = findAllForms(low);
-    const exactForm = formMatches.includes(low) ? low : formMatches[0];
-    let formLemma = null;
-    let formTagStr = '';
-    if (exactForm && formIndex?.[exactForm]?.length) {
-        formLemma = formIndex[exactForm][0];
-        const lemEntries = dict.words[formLemma] || [];
-        const matchEntry = lemEntries.find(e => e.forms?.some(f => f.form?.toLowerCase() === exactForm));
-        const fd = matchEntry?.forms?.find(f => f.form?.toLowerCase() === exactForm);
-        if (fd?.tags) formTagStr = formatCompactGramTags(fd.tags);
-    }
-
-    let chosenKey = exactDirect;
-    let subtitle = '';
-    if (exactDirect && formLemma) {
-        const dRank = wordRank.has(exactDirect) ? wordRank.get(exactDirect) : 1e9;
-        const fRank = wordRank.has(formLemma) ? wordRank.get(formLemma) : 1e9;
-        if (dRank > 3000 && fRank < 1000) {
-            chosenKey = formLemma;
-            subtitle = `${formLemma}${formTagStr ? ' · ' + formTagStr : ''}`;
-        }
-    } else if (!exactDirect && formLemma) {
-        chosenKey = formLemma;
-        subtitle = `${formLemma}${formTagStr ? ' · ' + formTagStr : ''}`;
-    }
-
-    if (!chosenKey || !dict.words[chosenKey]) {
-        return { token, found: false };
-    }
-
-    const entries = dict.words[chosenKey];
-    const primary = entries.find(e => !isAltOrNonstandard(e) && e.pos !== 'name' && e.word[0] === e.word[0].toLowerCase())
-        || entries.find(e => !isAltOrNonstandard(e) && e.word[0] === e.word[0].toLowerCase())
-        || entries.find(e => !isAltOrNonstandard(e))
-        || entries[0];
-    if (!subtitle) {
-        const g = primary.pos === 'noun' && primary.gender ? ` · ${primary.gender}` : '';
-        subtitle = `${primary.pos}${g}`;
-    }
-
-    return {
-        token,
-        found: true,
-        lookupKey: chosenKey,
-        matchedForm: formLemma === chosenKey ? exactForm : null,
-        subtitle,
-        gloss: shortenGloss(primary.senses?.[0]?.gloss || '')
-    };
-}
-
-function doSentenceBreakdown(sentence, { pushHistory = false } = {}) {
-    if (!isReady || !sentence) return;
-
-    hideConjTooltip();
-    renderedEntries.clear();
-    conjTooltips.clear();
-    container.classList.add('has-results');
-    updateUrl(sentence, langMode, pushHistory);
-    if (pushHistory) recordRecentSearch(sentence, 'auto');
-
-    const tokens = tokenizeSentence(sentence);
-    const analyses = tokens.map(resolveSentenceToken);
-    const resolvedCount = analyses.filter(a => a.found).length;
-
-    let html = `<div class="sentence-card">`;
-    html += `<div class="sentence-header">`;
-    html += `<span class="sentence-title">Sentence Breakdown</span>`;
-    html += `<span class="sentence-sub">${resolvedCount}/${analyses.length} words · click any word to inspect</span>`;
-    html += `</div>`;
-    html += `<div class="gloss-grid">`;
-    analyses.forEach((a, idx) => {
-        if (a.found) {
-            html += `<button type="button" class="gloss-tile" data-action="inspect-token" data-token-idx="${idx}" data-word="${escapeHtml(a.lookupKey)}" data-matched-form="${escapeHtml(a.matchedForm || '')}">`;
-            html += `<span class="gloss-surface">${escapeHtml(a.token)}</span>`;
-            html += `<span class="gloss-lemma">${escapeHtml(a.subtitle)}</span>`;
-            html += `<span class="gloss-def">${escapeHtml(a.gloss)}</span>`;
-            html += `</button>`;
-        } else {
-            html += `<div class="gloss-tile unknown">`;
-            html += `<span class="gloss-surface">${escapeHtml(a.token)}</span>`;
-            html += `<span class="gloss-lemma">—</span>`;
-            html += `</div>`;
-        }
-    });
-    html += `</div></div>`;
-    html += `<div id="sentenceDetail"></div>`;
-    result.innerHTML = html;
-
-    const firstInteresting = analyses.findIndex(a => a.found && dict.words[a.lookupKey]?.[0]?.pos && !['det', 'prep', 'pron', 'conj', 'article', 'particle', 'adv'].includes(dict.words[a.lookupKey][0].pos));
-    const pickIdx = firstInteresting >= 0 ? firstInteresting : analyses.findIndex(a => a.found);
-    if (pickIdx >= 0) {
-        inspectSentenceToken(pickIdx, analyses[pickIdx].lookupKey, analyses[pickIdx].matchedForm);
-    }
-
-    lastSearchMeta = { query: sentence, effectiveMode: 'sentence', incomplete: !isFullReady && resolvedCount < analyses.length };
-}
-
-function inspectSentenceToken(tileIdx, lookupKey, matchedForm) {
-    hideConjTooltip();
-    result.querySelectorAll('.gloss-tile').forEach(el => {
-        el.classList.toggle('active', Number(el.dataset.tokenIdx) === tileIdx);
-    });
-    const detail = document.getElementById('sentenceDetail');
-    if (!detail || !dict.words[lookupKey]) return;
-    detail.innerHTML = dict.words[lookupKey].map(e => renderEntry(e, { matchedForm: matchedForm || null })).join('');
-}
-
-// --- Core Search Functions ---
-
-function renderAltBanner(query, alt) {
-    if (!alt) return '';
-    const cfg = getLangCfg();
-    if (alt.lang === 'en') {
-        return `<div class="alt-lang-banner"><span>Also in English: <strong>"${escapeHtml(query)}"</strong> → ${escapeHtml(alt.preview.join(', '))}</span><button type="button" class="alt-lang-btn" data-action="force-en" data-query="${escapeHtml(query)}">View EN→${cfg.badge}</button></div>`;
-    }
-    if (alt.lang === 'target') {
-        const glossShort = shortenGloss(alt.gloss);
-        return `<div class="alt-lang-banner"><span>Also in ${cfg.name}: <strong>${escapeHtml(alt.word)}</strong> <em>${escapeHtml(alt.pos)}</em>${glossShort ? ' — ' + escapeHtml(glossShort) : ''}</span><button type="button" class="alt-lang-btn" data-action="force-target" data-query="${escapeHtml(query)}">View ${cfg.badge}→EN</button></div>`;
-    }
-    return '';
-}
-
-function doSearch(query, { pushHistory = false, altBanner = null, urlLang = null } = {}) {
-    if (!isReady || !query) {
-        hideConjTooltip();
-        result.innerHTML = '';
-        renderedEntries.clear();
-        conjTooltips.clear();
-        lastSearchMeta = null;
-        container.classList.remove('has-results');
-        return;
-    }
-
-    hideConjTooltip();
-    renderedEntries.clear();
-    conjTooltips.clear();
-    container.classList.add('has-results');
-    updateUrl(query, urlLang ?? langMode, pushHistory);
-    if (pushHistory) recordRecentSearch(query, urlLang ?? langMode);
-
-    const queryLower = query.toLowerCase();
-    const matchingWords = findAllWords(query);
-    const entries = [];
-    for (const dictKey of matchingWords) {
-        if (dict.words[dictKey]) {
-            for (const entry of dict.words[dictKey]) {
-                entries.push({ entry, _key: dictKey, _alt: isAltOrNonstandard(entry) });
-            }
-        }
-    }
-
-    entries.sort((a, b) => {
-        if (a._alt !== b._alt) return a._alt ? 1 : -1;
-        const aExact = a._key === queryLower ? 0 : 1;
-        const bExact = b._key === queryLower ? 0 : 1;
-        if (aExact !== bExact) return aExact - bExact;
-        const aLower = a.entry.word[0] === a.entry.word[0].toLowerCase() ? 0 : 1;
-        const bLower = b.entry.word[0] === b.entry.word[0].toLowerCase() ? 0 : 1;
-        return aLower - bLower;
-    });
-
-    const exactFormEntries = [];
-    const otherFormEntries = [];
-    const formNotes = [];
-    const matchedFormByEntry = new Map();
-
-    if (formIndex) {
-        const matchingForms = findAllForms(query);
-        for (const formMatch of matchingForms) {
-            const infinitives = formIndex[formMatch];
-            if (infinitives && infinitives.length > 0) {
-                const formVerbEntries = [];
-                for (const inf of infinitives) {
-                    if (dict.words[inf]) {
-                        for (const e of dict.words[inf]) {
-                            formVerbEntries.push(e);
-                            if (!matchedFormByEntry.has(e) || formMatch === queryLower) {
-                                matchedFormByEntry.set(e, formMatch);
-                            }
-                        }
-                    }
-                }
-                formVerbEntries.sort((a, b) => {
-                    const aForm = a.forms?.find(f => f.form?.toLowerCase() === formMatch);
-                    const bForm = b.forms?.find(f => f.form?.toLowerCase() === formMatch);
-                    const aPresent = aForm?.tags?.includes('present') ? 0 : 1;
-                    const bPresent = bForm?.tags?.includes('present') ? 0 : 1;
-                    return aPresent - bPresent;
-                });
-
-                if (formMatch === queryLower) exactFormEntries.push(...formVerbEntries);
-                else otherFormEntries.push(...formVerbEntries);
-
-                const audioUrl = formAudio ? formAudio[formMatch] : null;
-                const uniqueWords = [];
-                const seenInf = new Set();
-                for (const e of formVerbEntries) {
-                    if (!seenInf.has(e.word)) {
-                        seenInf.add(e.word);
-                        uniqueWords.push(e.word);
-                    }
-                }
-                const infList = uniqueWords.map(inf => {
-                    const entry = formVerbEntries.find(e => e.word === inf && e.forms);
-                    if (entry) {
-                        const formData = entry.forms.find(f => f.form && f.form.toLowerCase() === formMatch);
-                        if (formData && formData.tags) {
-                            const tags = formData.tags.filter(t => !['indicative', 'subjunctive', 'conditional', 'imperative'].includes(t));
-                            if (tags.length > 0) return `${inf} (${tags.join(' ')})`;
-                        }
-                    }
-                    return inf;
-                }).join(', ');
-
-                formNotes.push({ form: formMatch, audioUrl, infList });
-            }
-        }
-    }
-
-    const seenEntries = new Set();
-    const allEntries = [];
-    const pushUnique = (entry) => {
-        if (!seenEntries.has(entry)) {
-            seenEntries.add(entry);
-            allEntries.push(entry);
-        }
-    };
-
-    for (const item of entries) { if (!item._alt && item._key === queryLower) pushUnique(item.entry); }
-    for (const e of exactFormEntries) pushUnique(e);
-    for (const item of entries) { if (!item._alt) pushUnique(item.entry); }
-    for (const e of otherFormEntries) pushUnique(e);
-    for (const item of entries) { if (item._alt) pushUnique(item.entry); }
-
-    if (allEntries.length > 0) {
-        let html = renderAltBanner(query, altBanner);
-        formNotes.sort((a, b) => (a.form === queryLower ? 0 : 1) - (b.form === queryLower ? 0 : 1));
-        for (const note of formNotes) {
-            const audioBtn = note.audioUrl
-                ? `<button type="button" class="audio-btn" data-action="play-audio" data-audio="${escapeHtml(note.audioUrl)}" aria-label="Play form pronunciation">&#9658;</button>`
-                : '';
-            html += `<div class="conjugation-note"><span>${escapeHtml(note.form)}</span>${audioBtn}<span>→ ${escapeHtml(note.infList)}</span></div>`;
-        }
-        html += allEntries.map(e => renderEntry(e, { matchedForm: matchedFormByEntry.get(e) || null })).join('');
-        result.innerHTML = html;
-
-        const needsFormAudio = !isFullReady && formNotes.length > 0;
-        lastSearchMeta = { query, effectiveMode: 'target', incomplete: needsFormAudio };
-    } else if (!isFullReady) {
-        result.innerHTML = `<div class="no-results">Searching full ${getLangCfg().name} dictionary for "${escapeHtml(query)}"...</div>`;
-        lastSearchMeta = { query, effectiveMode: 'target', incomplete: true };
-    } else {
-        result.innerHTML = `<div class="no-results">No results for "${escapeHtml(query)}"</div>`;
-        lastSearchMeta = { query, effectiveMode: 'target', incomplete: false };
-    }
-}
-
-function doEnSearch(query, { pushHistory = false, altBanner = null, urlLang = null } = {}) {
-    if (!isReady || !query || !enFrIndex) {
-        hideConjTooltip();
-        result.innerHTML = '';
-        renderedEntries.clear();
-        conjTooltips.clear();
-        lastSearchMeta = null;
-        container.classList.remove('has-results');
-        return;
-    }
-
-    hideConjTooltip();
-    renderedEntries.clear();
-    conjTooltips.clear();
-    container.classList.add('has-results');
-    updateUrl(query, urlLang ?? langMode, pushHistory);
-    if (pushHistory) recordRecentSearch(query, urlLang ?? langMode);
-
-    const resolved = resolveEnglishQuery(query);
-    if (resolved && resolved.results.length > 0) {
-        const targetWords = resolved.results;
-        const entries = [];
-        let missingCount = 0;
-        for (const tw of targetWords) {
-            if (dict.words[tw]) {
-                for (const entry of dict.words[tw]) entries.push(entry);
-            } else {
-                missingCount++;
-            }
-        }
-
-        if (entries.length > 0) {
-            const stemBadge = resolved.stemmedFrom && resolved.matched !== query.toLowerCase()
-                ? `<span class="stem-note">(→ ${escapeHtml(resolved.matched)})</span>`
-                : '';
-            const pills = targetWords.map(w =>
-                `<button type="button" class="pill-link" data-action="jump-or-lookup" data-word="${escapeHtml(w)}">${escapeHtml(w)}</button>`
-            ).join('');
-            let html = renderAltBanner(query, altBanner);
-            html += `<div class="conjugation-note"><span>"${escapeHtml(query)}"</span>${stemBadge}<span>→</span>${pills}</div>`;
-            html += entries.map(e => renderEntry(e, { clickableWord: true })).join('');
-            if (missingCount > 0 && !isFullReady) {
-                html += `<div class="loading-hint">Loading ${missingCount} additional entr${missingCount === 1 ? 'y' : 'ies'} from full dictionary...</div>`;
-            }
-            result.innerHTML = html;
-            lastSearchMeta = { query, effectiveMode: 'en', incomplete: missingCount > 0 && !isFullReady };
-        } else if (!isFullReady) {
-            result.innerHTML = `<div class="no-results">Loading full ${getLangCfg().name} dictionary entries for "${escapeHtml(query)}"...</div>`;
-            lastSearchMeta = { query, effectiveMode: 'en', incomplete: true };
-        } else {
-            result.innerHTML = `<div class="no-results">No ${getLangCfg().name} entries found for "${escapeHtml(query)}"</div>`;
-            lastSearchMeta = { query, effectiveMode: 'en', incomplete: false };
-        }
-    } else {
-        result.innerHTML = `<div class="no-results">No results for "${escapeHtml(query)}"</div>`;
-        lastSearchMeta = { query, effectiveMode: 'en', incomplete: false };
-    }
-}
-
-// --- Audio & Etymology ---
-
-function playAudio(url, btn) {
-    if (!url) return;
+function stopAllAudio() {
     if (activeAudio) {
-        activeAudio.pause();
+        try { activeAudio.pause(); } catch (_) {}
         activeAudio = null;
     }
     if (activeAudioBtn) {
-        activeAudioBtn.classList.remove('playing');
+        activeAudioBtn.classList.remove('is-playing');
         activeAudioBtn = null;
     }
-    try {
-        const audio = new Audio(url);
-        activeAudio = audio;
-        activeAudioBtn = btn || null;
-        if (btn) btn.classList.add('playing');
-        const clear = () => {
-            if (activeAudio === audio) activeAudio = null;
-            if (btn) btn.classList.remove('playing');
-            if (activeAudioBtn === btn) activeAudioBtn = null;
-        };
-        audio.addEventListener('ended', clear);
-        audio.addEventListener('error', clear);
-        const p = audio.play();
-        if (p && typeof p.catch === 'function') p.catch(clear);
-    } catch (_) {
-        if (btn) btn.classList.remove('playing');
+    if ('speechSynthesis' in window) {
+        try { window.speechSynthesis.cancel(); } catch (_) {}
     }
 }
 
-function speakTts(text, bcp47, btn) {
-    if (!text || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    if (activeAudio) { activeAudio.pause(); activeAudio = null; }
-    if (activeAudioBtn) { activeAudioBtn.classList.remove('playing'); activeAudioBtn = null; }
-    try {
-        window.speechSynthesis.cancel();
-        const utt = new SpeechSynthesisUtterance(text);
-        utt.lang = bcp47 || 'es-ES';
-        utt.rate = 0.92;
-        activeAudioBtn = btn || null;
-        if (btn) btn.classList.add('playing');
-        const clear = () => {
-            if (btn) btn.classList.remove('playing');
-            if (activeAudioBtn === btn) activeAudioBtn = null;
-        };
-        utt.onend = clear;
-        utt.onerror = clear;
-        window.speechSynthesis.speak(utt);
-    } catch (_) {
-        if (btn) btn.classList.remove('playing');
+function speakTts(text, langCode, region, btn = null) {
+    if (!('speechSynthesis' in window) || !text) {
+        setStatus('Audio unavailable offline.');
+        return false;
     }
-}
-
-function toggleEtym(id) {
-    const extra = document.getElementById(id);
-    const btn1 = document.getElementById(id + '-btn');
-    const btn2 = document.getElementById(id + '-btn2');
-    if (!extra) return;
-    if (extra.classList.contains('hidden')) {
-        extra.classList.remove('hidden');
-        if (btn1) btn1.style.display = 'none';
-        if (btn2) btn2.style.display = '';
-    } else {
-        extra.classList.add('hidden');
-        if (btn1) btn1.style.display = '';
-        if (btn2) btn2.style.display = 'none';
+    stopAllAudio();
+    const cfg = getCfg(langCode);
+    const utt = new SpeechSynthesisUtterance(text);
+    utt.lang = cfg.regionTts?.[region] || cfg.ttsLang;
+    utt.rate = 0.94;
+    if (btn) {
+        btn.classList.add('is-playing');
+        activeAudioBtn = btn;
     }
-}
-
-// --- Instant Conjugation Explanation Portal Tooltip ---
-
-function registerTip(payload) {
-    const id = 'ct-' + (++tipCounter);
-    conjTooltips.set(id, payload);
-    return id;
-}
-
-function renderTipHtml(tip) {
-    let html = '';
-    if (tip.kind === 'header') {
-        html += `<div class="tip-head"><span class="tip-title">${escapeHtml(tip.title)}</span>${tip.ipa ? `<span class="tip-ipa">${escapeHtml(tip.ipa)}</span>` : ''}</div>`;
-        if (tip.meta) html += `<div class="tip-meta">${escapeHtml(tip.meta)}</div>`;
-        if (tip.body) html += `<div class="tip-body">${escapeHtml(tip.body)}</div>`;
-        if (tip.cue) html += `<div class="tip-cue">${escapeHtml(tip.cue)}</div>`;
-        if (tip.reason) {
-            html += `<div class="tip-reason ${tip.isIrregular ? 'irregular' : 'regular'}">${escapeHtml(tip.reason)}</div>`;
-        }
-        return html;
-    }
-
-    // Form cell tooltip
-    html += `<div class="tip-head">`;
-    if (tip.pronoun) html += `<span class="tip-pronoun">${escapeHtml(tip.pronoun)}</span>`;
-    html += `<span class="tip-form">${escapeHtml(tip.form)}</span>`;
-    if (tip.ipa) html += `<span class="tip-ipa">${escapeHtml(tip.ipa)}</span>`;
-    html += `</div>`;
-    if (tip.meta) html += `<div class="tip-meta">${escapeHtml(tip.meta)}</div>`;
-    if (tip.reason) {
-        html += `<div class="tip-reason ${tip.isIrregular ? 'irregular' : 'regular'}">${escapeHtml(tip.reason)}</div>`;
-    }
-    if (tip.extra) html += `<div class="tip-extra">${escapeHtml(tip.extra)}</div>`;
-    if (tip.hasAudio) html += `<div class="tip-audio">&#9656; Click to listen</div>`;
-    return html;
-}
-
-function stopTipTracking() {
-    if (tipTrackRaf) {
-        cancelAnimationFrame(tipTrackRaf);
-        tipTrackRaf = 0;
-    }
-}
-
-function positionConjTooltip(targetEl = activeTipTarget) {
-    if (!targetEl || !targetEl.isConnected) return;
-    const tipWidth = conjTooltip.offsetWidth;
-    const tipHeight = conjTooltip.offsetHeight;
-    const rect = targetEl.getBoundingClientRect();
-    const pad = 12;
-    const gap = 12;
-
-    let top = rect.top - tipHeight - gap;
-    let below = false;
-    if (top < pad) {
-        top = rect.bottom + gap;
-        below = true;
-    }
-    const center = rect.left + rect.width / 2;
-    let left = center - tipWidth / 2;
-    left = Math.max(pad, Math.min(left, window.innerWidth - tipWidth - pad));
-    const arrowX = Math.max(14, Math.min(center - left, tipWidth - 14));
-
-    conjTooltip.style.left = `${Math.round(left)}px`;
-    conjTooltip.style.top = `${Math.round(top)}px`;
-    conjTooltip.style.setProperty('--arrow-x', `${Math.round(arrowX)}px`);
-    conjTooltip.classList.toggle('below', below);
-}
-
-function trackTipDuringTransition() {
-    stopTipTracking();
-    const isAnimating = () =>
-        typeof container.getAnimations === 'function' &&
-        container.getAnimations().some(a => a.playState === 'running');
-    if (!activeTipTarget || !isAnimating()) return;
-    const step = () => {
-        tipTrackRaf = 0;
-        if (!activeTipTarget || !activeTipTarget.isConnected) return;
-        positionConjTooltip(activeTipTarget);
-        if (isAnimating()) {
-            tipTrackRaf = requestAnimationFrame(step);
+    const clear = () => {
+        if (activeAudioBtn === btn && btn) {
+            btn.classList.remove('is-playing');
+            activeAudioBtn = null;
         }
     };
-    tipTrackRaf = requestAnimationFrame(step);
+    utt.onend = clear;
+    utt.onerror = clear;
+    window.speechSynthesis.speak(utt);
+    return true;
 }
 
-function showConjTooltip(targetEl) {
-    const tipId = targetEl?.dataset?.tipId;
-    if (!tipId) return;
-    const tip = conjTooltips.get(tipId);
-    if (!tip) return;
-
-    if (activeTipTarget && activeTipTarget !== targetEl) {
-        activeTipTarget.removeAttribute('aria-describedby');
+function playAudioUrl(url, { fallbackText = '', lang = activeLang, region = null, btn = null } = {}) {
+    stopAllAudio();
+    if (!url) {
+        speakTts(fallbackText, lang, region, btn);
+        return;
     }
-    activeTipTarget = targetEl;
-    targetEl.setAttribute('aria-describedby', 'conjTooltip');
-
-    conjTooltip.innerHTML = renderTipHtml(tip);
-    conjTooltip.classList.remove('below', 'visible');
-    conjTooltip.setAttribute('aria-hidden', 'false');
-
-    // Measure off-frame then clamp inside viewport
-    conjTooltip.style.left = '-9999px';
-    conjTooltip.style.top = '-9999px';
-    positionConjTooltip(targetEl);
-    conjTooltip.classList.add('visible');
-    trackTipDuringTransition();
+    const audio = new Audio(url);
+    activeAudio = audio;
+    if (btn) {
+        btn.classList.add('is-playing');
+        activeAudioBtn = btn;
+    }
+    const cleanup = () => {
+        if (activeAudio === audio) activeAudio = null;
+        if (activeAudioBtn === btn && btn) {
+            btn.classList.remove('is-playing');
+            activeAudioBtn = null;
+        }
+    };
+    audio.addEventListener('ended', cleanup);
+    audio.addEventListener('error', () => {
+        cleanup();
+        if (fallbackText) {
+            speakTts(fallbackText, lang, region, btn);
+        } else {
+            setStatus('Audio recording unavailable offline.');
+        }
+    });
+    audio.play().catch(() => {
+        cleanup();
+        if (fallbackText) speakTts(fallbackText, lang, region, btn);
+    });
 }
 
-function hideConjTooltip() {
-    stopTipTracking();
-    if (activeTipTarget) {
-        activeTipTarget.removeAttribute('aria-describedby');
-        activeTipTarget = null;
+function getEntryAudioOptions(entry, lang) {
+    const cfg = getCfg(lang);
+    const opts = [];
+    if (entry.audio) {
+        opts.push({ code: cfg.defaultRegion, name: cfg.regionNames[cfg.defaultRegion] || cfg.defaultRegion, url: entry.audio });
     }
-    conjTooltip.classList.remove('visible');
-    conjTooltip.setAttribute('aria-hidden', 'true');
+    if (entry.ra && typeof entry.ra === 'object') {
+        for (const [rc, url] of Object.entries(entry.ra)) {
+            if (url && !opts.some((o) => o.code === rc)) {
+                opts.push({ code: rc, name: cfg.regionNames[rc] || rc, url });
+            }
+        }
+    }
+    return opts;
 }
 
-function syncTableScrollHints(outerEl) {
-    if (!outerEl) return;
-    const wrap = outerEl.querySelector('.conjugation-tables-wrap');
-    if (!wrap) return;
-    const maxScroll = wrap.scrollWidth - wrap.clientWidth;
-    const isScrollable = maxScroll > 2;
-    outerEl.classList.toggle('is-scrollable', isScrollable);
-    outerEl.classList.toggle('has-overflow-left', isScrollable && wrap.scrollLeft > 2);
-    outerEl.classList.toggle('has-overflow-right', isScrollable && wrap.scrollLeft < maxScroll - 2);
+function getPreferredAudio(entry, lang) {
+    const opts = getEntryAudioOptions(entry, lang);
+    if (!opts.length) return null;
+    const pref = preferredRegionByLang[lang];
+    return opts.find((o) => o.code === pref) || opts[0];
 }
 
-// --- French Conjugation Engine + Explanations ---
+function openAudioPopover(anchorBtn, entryId) {
+    const meta = renderedEntries.get(entryId);
+    if (!meta) return;
+    const opts = getEntryAudioOptions(meta.entry, meta.lang);
+    if (opts.length < 2) return;
 
-function splitFrPronominalPrefix(form) {
-    const m = form.match(/^((?:m'en |t'en |s'en |nous en |vous en |me |te |se |nous |vous |m'|t'|s'))(.*)$/i);
-    if (m) return { prefix: m[1], verb: m[2] };
-    return { prefix: '', verb: form };
+    const current = getPreferredAudio(meta.entry, meta.lang);
+    popoverAnchorBtn = anchorBtn;
+    anchorBtn.setAttribute('aria-expanded', 'true');
+    audioPopover.innerHTML = opts
+        .map((o) => {
+            const active = current && current.code === o.code;
+            return `<button type="button" class="audio-opt${active ? ' is-active' : ''}" role="menuitemradio" aria-checked="${active ? 'true' : 'false'}" data-entry-id="${escapeHtml(entryId)}" data-region="${escapeHtml(o.code)}" data-url="${escapeHtml(o.url)}"><span>${escapeHtml(o.name)}</span><span class="audio-opt-code">${escapeHtml(o.code)}</span></button>`;
+        })
+        .join('');
+    audioPopover.hidden = false;
+
+    const r = anchorBtn.getBoundingClientRect();
+    const popW = audioPopover.offsetWidth || 200;
+    const popH = audioPopover.offsetHeight || 130;
+    let left = Math.min(Math.max(8, r.left), window.innerWidth - popW - 8);
+    let top = r.bottom + 6;
+    if (top + popH > window.innerHeight - 8) top = Math.max(8, r.top - popH - 6);
+    audioPopover.style.left = `${Math.round(left)}px`;
+    audioPopover.style.top = `${Math.round(top)}px`;
+
+    const first = audioPopover.querySelector('.audio-opt.is-active') || audioPopover.querySelector('.audio-opt');
+    first?.focus();
 }
 
-function splitFrImperativeSuffix(form) {
-    const m = form.match(/^(.*)(-(?:t'en|nous-en|vous-en|toi|nous|vous))$/i);
-    if (m) return { verb: m[1], suffix: m[2] };
-    return { verb: form, suffix: '' };
+function closeAudioPopover({ restoreFocus = false } = {}) {
+    if (audioPopover.hidden) return;
+    audioPopover.hidden = true;
+    audioPopover.innerHTML = '';
+    if (popoverAnchorBtn) {
+        popoverAnchorBtn.setAttribute('aria-expanded', 'false');
+        if (restoreFocus) popoverAnchorBtn.focus();
+        popoverAnchorBtn = null;
+    }
 }
 
-function computeFrPasseCompose(entry) {
-    const word = entry.word;
-    const forms = entry.forms || [];
-    const pastPart = forms.find(f => f.tags?.includes('participle') && f.tags?.includes('past'));
-    const pp = pastPart?.form || '—';
-    const isSenVerb = word.startsWith("s'en ");
-    const isSeSpaceVerb = !isSenVerb && word.startsWith('se ');
-    const isSApostropheVerb = !isSenVerb && word.startsWith("s'");
-    const isPronominal = isSenVerb || isSeSpaceVerb || isSApostropheVerb;
-    const isImpersonal = forms.some(f => f.form === '-');
-    const usesEtre = entry.aux === 'être' || isPronominal;
+// --- Unified Conjugation Plate + Inspector Strip (FR & ES) ---
 
-    if (pp === '—') return { pp, usesEtre, forms: ['—', '—', '—', '—', '—', '—'], plain: ['—', '—', '—', '—', '—', '—'] };
-
-    if (isImpersonal) {
-        const f3 = isSenVerb ? `s'en est ${pp}` : isPronominal ? `s'est ${pp}` : usesEtre ? `est ${pp}` : `a ${pp}`;
-        return { pp, usesEtre, forms: ['—', '—', f3, '—', '—', '—'], plain: ['—', '—', f3, '—', '—', '—'] };
-    }
-    if (usesEtre) {
-        const agreements = ['(e)', '(e)', '(e)', '(e)s', '(e)(s)', '(e)s'];
-        const plainAgr = ['', '', '', 's', 's', 's'];
-        const prefixes = isSenVerb
-            ? ["m'en suis", "t'en es", "s'en est", 'nous en sommes', 'vous en êtes', "s'en sont"]
-            : isPronominal
-                ? ['me suis', "t'es", "s'est", 'nous sommes', 'vous êtes', 'se sont']
-                : ['suis', 'es', 'est', 'sommes', 'êtes', 'sont'];
-        return {
-            pp,
-            usesEtre,
-            forms: prefixes.map((pre, i) => `${pre} ${pp}${agreements[i]}`),
-            plain: prefixes.map((pre, i) => `${pre} ${pp}${plainAgr[i]}`)
-        };
-    }
-    const avoirForms = ['ai', 'as', 'a', 'avons', 'avez', 'ont'];
-    const arr = avoirForms.map(aux => `${aux} ${pp}`);
-    return { pp, usesEtre, forms: arr, plain: arr };
-}
-
-function explainFrForm(verbCore, naive, baseVerb, group) {
-    if (!naive) return { isIrregular: false, reason: 'Standard conjugation' };
-    const low = verbCore.toLowerCase();
-    const naiveLow = naive.toLowerCase();
-    if (low === naiveLow) {
-        return { isIrregular: false, reason: `Regular -${group} ending` };
-    }
-    if (normalize(low) === normalize(naiveLow)) {
-        return { isIrregular: true, reason: `Stem accent shift (regular -${group}: «${naive}»)` };
-    }
-    if (baseVerb.endsWith('ger') && low === naiveLow.replace(/g([aoâ])/, 'ge$1')) {
-        return { isIrregular: true, reason: `Spelling change g→ge to keep soft g (regular: «${naive}»)` };
-    }
-    if (baseVerb.endsWith('cer') && low === naiveLow.replace(/c([aoâ])/, 'ç$1')) {
-        return { isIrregular: true, reason: `Spelling change c→ç to keep soft c (regular: «${naive}»)` };
-    }
-    if (/([lt])\1e/.test(low) && low.replace(/([lt])\1/, '$1') === naiveLow) {
-        return { isIrregular: true, reason: `Doubled stem consonant (regular -${group}: «${naive}»)` };
-    }
-    if (baseVerb.endsWith('yer') && low.replace('i', 'y') === naiveLow) {
-        return { isIrregular: true, reason: `Spelling change y→i before mute e (regular: «${naive}»)` };
-    }
-    return { isIrregular: true, reason: `Irregular (regular -${group} would be «${naive}»)` };
-}
+const FR_IMPERATIVE_STRIP_RE = /-(?:t'en|nous-en|vous-en|toi|nous|vous)$/i;
+const FR_PRONOMINAL_PREFIX_RE = /^(?:m'en |t'en |s'en |nous en |vous en |me |te |se |nous |vous |m'|t'|s')/i;
+const ES_REFLEXIVE_PREFIX_RE = /^(?:me |te |se |nos |os )/i;
 
 function formatFrPronoun(personIdx, form) {
     if (personIdx === 0 && /^[aeiouhâàéèêëîïôùûœ]/i.test(form)) return "j'";
     return LANG_CONFIG.fr.persons[personIdx];
 }
 
-function buildFrConjugationTables(entry, matchedForm = null) {
-    const forms = entry.forms;
-    const word = entry.word;
-    const persons = LANG_CONFIG.fr.persons;
-    const tips = FR_TENSE_TIPS;
-    const matchedNorm = matchedForm ? normalize(matchedForm) : null;
-
-    const isSenVerb = word.startsWith("s'en ");
-    const isSeSpaceVerb = !isSenVerb && word.startsWith('se ');
-    const isSApostropheVerb = !isSenVerb && word.startsWith("s'");
-    const isPronominal = isSenVerb || isSeSpaceVerb || isSApostropheVerb;
-    const baseVerb = isSenVerb ? word.slice(5) : isSeSpaceVerb ? word.slice(3) : isSApostropheVerb ? word.slice(2) : word;
-    const group = baseVerb.endsWith('er') ? 'er' : baseVerb.endsWith('ir') ? 'ir' : baseVerb.endsWith('re') ? 're' : null;
-
-    function getNaiveForm(tenseKey, personIdx) {
-        if (!group) return null;
-        const endings = {
-            er: {
-                pres: ['e', 'es', 'e', 'ons', 'ez', 'ent'],
-                imp: ['ais', 'ais', 'ait', 'ions', 'iez', 'aient'],
-                fut: ['erai', 'eras', 'era', 'erons', 'erez', 'eront'],
-                cond: ['erais', 'erais', 'erait', 'erions', 'eriez', 'eraient'],
-                subj: ['e', 'es', 'e', 'ions', 'iez', 'ent'],
-                psim: ['ai', 'as', 'a', 'âmes', 'âtes', 'èrent'],
-                simp: ['asse', 'asses', 'ât', 'assions', 'assiez', 'assent'],
-            },
-            ir: {
-                pres: ['is', 'is', 'it', 'issons', 'issez', 'issent'],
-                imp: ['issais', 'issais', 'issait', 'issions', 'issiez', 'issaient'],
-                fut: ['irai', 'iras', 'ira', 'irons', 'irez', 'iront'],
-                cond: ['irais', 'irais', 'irait', 'irions', 'iriez', 'iraient'],
-                subj: ['isse', 'isses', 'isse', 'issions', 'issiez', 'issent'],
-                psim: ['is', 'is', 'it', 'îmes', 'îtes', 'irent'],
-                simp: ['isse', 'isses', 'ît', 'issions', 'issiez', 'issent'],
-            },
-            re: {
-                pres: ['s', 's', '', 'ons', 'ez', 'ent'],
-                imp: ['ais', 'ais', 'ait', 'ions', 'iez', 'aient'],
-                fut: ['rai', 'ras', 'ra', 'rons', 'rez', 'ront'],
-                cond: ['rais', 'rais', 'rait', 'rions', 'riez', 'raient'],
-                subj: ['e', 'es', 'e', 'ions', 'iez', 'ent'],
-                psim: ['is', 'is', 'it', 'îmes', 'îtes', 'irent'],
-                simp: ['isse', 'isses', 'ît', 'issions', 'issiez', 'issent'],
-            }
-        };
-        const stem = baseVerb.slice(0, -2);
-        return endings[group][tenseKey] ? stem + endings[group][tenseKey][personIdx] : null;
-    }
-
-    function getFormObj(requiredTags, personIdx) {
-        const [person, number] = PERSON_TAGS[personIdx];
-        const match = forms.find(f => {
-            const tags = f.tags || [];
-            return requiredTags.every(t => tags.includes(t)) && tags.includes(person) && tags.includes(number);
-        });
-        if (!match || match.form === '-') return { form: '—', ipa: '' };
-        return { form: match.form, ipa: match.ipa || '' };
-    }
-
-    function renderFormInner(form, isIrregular) {
-        if (form === '—') return '—';
-        if (!isIrregular) return escapeHtml(form);
-        if (isPronominal) {
-            const { prefix, verb } = splitFrPronominalPrefix(form);
-            if (prefix && verb) return `${escapeHtml(prefix)}<span class="irregular">${escapeHtml(verb)}</span>`;
+function findFormByTags(forms, reqTags, excludeTags = []) {
+    if (!forms) return null;
+    for (const f of forms) {
+        const t = f.tags;
+        if (!t || !f.form || f.form === '-') continue;
+        if (reqTags.every((r) => t.includes(r)) && !excludeTags.some((e) => t.includes(e))) {
+            return f;
         }
-        return `<span class="irregular">${escapeHtml(form)}</span>`;
     }
-
-    const presentPart = forms.find(f => f.tags?.includes('participle') && f.tags?.includes('present'));
-    const pcInfo = computeFrPasseCompose(entry);
-    const pp = pcInfo.pp;
-    const usesEtre = pcInfo.usesEtre;
-    const passeCompose = pcInfo.forms;
-
-    const naivePP = group === 'er' ? baseVerb.slice(0, -2) + 'é'
-        : group === 'ir' ? baseVerb.slice(0, -2) + 'i'
-        : group === 're' ? baseVerb.slice(0, -2) + 'u' : null;
-    const ppIrr = !!(pp && pp !== '—' && naivePP && pp !== naivePP);
-
-    const presentPartForm = presentPart?.form || '—';
-    const naivePPart = group === 'er' ? baseVerb.slice(0, -2) + 'ant'
-        : group === 'ir' ? baseVerb.slice(0, -2) + 'issant'
-        : group === 're' ? baseVerb.slice(0, -2) + 'ant' : null;
-    const pPartCore = isPronominal ? splitFrPronominalPrefix(presentPartForm).verb : presentPartForm;
-    const pPartIrr = !!(presentPartForm !== '—' && naivePPart && pPartCore.toLowerCase() !== naivePPart.toLowerCase());
-
-    let anyAudioInTable = false;
-
-    function renderHeaderTh(label, tipKey, extraCls = '', customTip = null) {
-        const base = customTip || tips[tipKey];
-        const tipId = registerTip({ kind: 'header', ...base });
-        const cls = ['conj-th-tip', extraCls].filter(Boolean).join(' ');
-        return `<th class="${cls}" data-tip-id="${tipId}" tabindex="0">${label}</th>`;
-    }
-
-    function renderFormCell(fObj, innerHtml, { pronoun, meta, reason, isIrregular, extra = null }) {
-        const rawForm = fObj?.form || '—';
-        if (rawForm === '—') return '<td>—</td>';
-        const ipa = fObj.ipa || '';
-        const audioUrl = formAudio?.[rawForm.toLowerCase()] || null;
-        if (audioUrl) anyAudioInTable = true;
-
-        const isMatched = matchedNorm && normalize(rawForm) === matchedNorm;
-        const classes = ['conj-cell'];
-        if (audioUrl) classes.push('has-audio');
-        if (isMatched) classes.push('matched-form');
-
-        const tipId = registerTip({
-            kind: 'cell',
-            pronoun,
-            form: rawForm,
-            ipa,
-            meta,
-            reason,
-            isIrregular,
-            extra,
-            hasAudio: !!audioUrl
-        });
-        const ipaAttr = ipa ? ` data-ipa="${escapeHtml(ipa)}"` : '';
-        const audioAttr = audioUrl ? ` data-action="play-audio" data-audio="${escapeHtml(audioUrl)}"` : '';
-        return `<td class="${classes.join(' ')}" data-tip-id="${tipId}" tabindex="0"${ipaAttr}${audioAttr}>${innerHtml}</td>`;
-    }
-
-    const mainTenses = [
-        { tags: ['indicative', 'present'], name: 'Prés', key: 'pres' },
-        { tags: ['indicative', 'imperfect'], name: 'Imp', key: 'imp' },
-        { tags: ['indicative', 'future'], name: 'Fut', key: 'fut' },
-        { tags: ['conditional'], name: 'Cond', key: 'cond' },
-        { tags: ['subjunctive', 'present'], name: 'Subj', key: 'subj' },
-    ];
-
-    const col0Ch = Math.max(LANG_CONFIG.fr.col0MinCh, Math.min(16, Math.max(word.length, presentPartForm.length)));
-
-    let html = '<div class="conjugation-tables-outer"><div class="conjugation-tables-wrap">';
-    html += `<div class="conjugation-tables" style="--conj-col0-ch: ${col0Ch}">`;
-
-    // Table 1
-    const infMeta = isPronominal ? `Pronominal${group ? ' · -' + group : ''}` : group ? `-${group} verb` : 'French verb';
-    html += '<table><colgroup><col class="col-person"></colgroup><thead><tr>';
-    html += renderHeaderTh(escapeHtml(word), 'inf', 'inf-cell', {
-        title: word,
-        ipa: entry.ipa || '',
-        meta: `${tips.inf.title} · ${infMeta}`,
-        body: tips.inf.body,
-        cue: tips.inf.cue
-    });
-    for (const t of mainTenses) html += renderHeaderTh(t.name, t.key);
-    html += '</tr></thead><tbody>';
-
-    for (let i = 0; i < 6; i++) {
-        const zebra = i % 2 === 0 ? ' class="zebra"' : '';
-        html += `<tr${zebra}><td class="person-label">${persons[i]}</td>`;
-        for (const t of mainTenses) {
-            const fObj = getFormObj(t.tags, i);
-            const naive = getNaiveForm(t.key, i);
-            const core = isPronominal ? splitFrPronominalPrefix(fObj.form).verb : fObj.form;
-            const expl = explainFrForm(core, naive, baseVerb, group);
-            html += renderFormCell(fObj, renderFormInner(fObj.form, expl.isIrregular), {
-                pronoun: formatFrPronoun(i, fObj.form),
-                meta: `${tips[t.key].title} · ${PERSON_META_LABELS[i]}`,
-                reason: expl.reason,
-                isIrregular: expl.isIrregular
-            });
-        }
-        html += '</tr>';
-    }
-    html += '</tbody></table>';
-
-    // Table 2
-    const extraTenses = [
-        { tags: ['indicative', 'historic', 'past'], name: 'P.Sim', key: 'psim' },
-        { tags: ['subjunctive', 'imperfect'], name: 'S.Imp', key: 'simp' },
-    ];
-    const imperForms = [
-        forms.find(f => f.tags?.includes('imperative') && f.tags?.includes('second-person') && f.tags?.includes('singular')),
-        forms.find(f => f.tags?.includes('imperative') && f.tags?.includes('first-person') && f.tags?.includes('plural')),
-        forms.find(f => f.tags?.includes('imperative') && f.tags?.includes('second-person') && f.tags?.includes('plural')),
-    ];
-    const ppAudioUrl = pp !== '—' ? formAudio?.[pp.toLowerCase()] : null;
-
-    html += '<table><colgroup><col class="col-person"></colgroup><thead><tr>';
-    html += renderHeaderTh(renderFormInner(presentPartForm, pPartIrr), 'ppres', 'inf-cell', {
-        title: presentPartForm !== '—' ? presentPartForm : tips.ppres.title,
-        ipa: presentPart?.ipa || '',
-        meta: tips.ppres.title,
-        body: tips.ppres.body,
-        cue: tips.ppres.cue,
-        isIrregular: pPartIrr,
-        reason: presentPartForm === '—' ? null : pPartIrr ? `Irregular participle (regular: «${naivePPart}»)` : `Regular -${group || 'ant'} participle`
-    });
-    html += renderHeaderTh('P.Comp', 'pcomp');
-    for (const t of extraTenses) html += renderHeaderTh(t.name, t.key);
-    html += renderHeaderTh('Impér', 'imper');
-    html += '</tr></thead><tbody>';
-
-    const imperPersonIdx = [1, 3, 4];
-    for (let i = 0; i < 6; i++) {
-        const zebra = i % 2 === 0 ? ' class="zebra"' : '';
-        html += `<tr${zebra}><td class="person-label">${persons[i]}</td>`;
-
-        if (passeCompose[i] === '—') {
-            html += '<td>—</td>';
-        } else {
-            let pcInner;
-            if (usesEtre || ppIrr) {
-                const pcParts = passeCompose[i].split(' ');
-                const ppPart = pcParts.pop();
-                pcInner = `${escapeHtml(pcParts.join(' '))} <span class="irregular">${escapeHtml(ppPart)}</span>`;
-            } else {
-                pcInner = escapeHtml(passeCompose[i]);
-            }
-            const pcMatched = matchedNorm && normalize(pp) === matchedNorm;
-            const pcCls = ['conj-cell'];
-            if (ppAudioUrl) { pcCls.push('has-audio'); anyAudioInTable = true; }
-            if (pcMatched) pcCls.push('matched-form');
-
-            const pcReason = usesEtre && ppIrr
-                ? `Takes être + agreement · irregular participle (regular: «${naivePP}»)`
-                : usesEtre
-                    ? 'Takes être auxiliary + gender/number agreement'
-                    : ppIrr
-                        ? `Irregular past participle (regular -${group}: «${naivePP}»)`
-                        : `Regular compound past (avoir + -${group || 'pp'} participle)`;
-            const pcTipId = registerTip({
-                kind: 'cell',
-                pronoun: formatFrPronoun(i, passeCompose[i]),
-                form: passeCompose[i],
-                ipa: '',
-                meta: `${tips.pcomp.title} · ${PERSON_META_LABELS[i]}`,
-                reason: pcReason,
-                isIrregular: usesEtre || ppIrr,
-                hasAudio: !!ppAudioUrl
-            });
-            const pcAudioAttr = ppAudioUrl ? ` data-action="play-audio" data-audio="${escapeHtml(ppAudioUrl)}"` : '';
-            html += `<td class="${pcCls.join(' ')}" data-tip-id="${pcTipId}" tabindex="0"${pcAudioAttr}>${pcInner}</td>`;
-        }
-
-        for (const t of extraTenses) {
-            const fObj = getFormObj(t.tags, i);
-            const naive = getNaiveForm(t.key, i);
-            const core = isPronominal ? splitFrPronominalPrefix(fObj.form).verb : fObj.form;
-            const expl = explainFrForm(core, naive, baseVerb, group);
-            html += renderFormCell(fObj, renderFormInner(fObj.form, expl.isIrregular), {
-                pronoun: formatFrPronoun(i, fObj.form),
-                meta: `${tips[t.key].title} · ${PERSON_META_LABELS[i]}`,
-                reason: expl.reason,
-                isIrregular: expl.isIrregular
-            });
-        }
-
-        const imperIdx = imperPersonIdx.indexOf(i);
-        const imperObj = imperIdx >= 0 ? imperForms[imperIdx] : null;
-        const imperRaw = imperObj?.form && imperObj.form !== '-' ? imperObj.form : null;
-        if (imperRaw) {
-            const actualPres = getFormObj(['indicative', 'present'], imperPersonIdx[imperIdx]).form;
-            let expected = actualPres !== '—' ? (isPronominal ? splitFrPronominalPrefix(actualPres).verb : actualPres) : '';
-            const droppedS = !!(group === 'er' && imperPersonIdx[imperIdx] === 1 && expected.endsWith('s'));
-            if (droppedS) expected = expected.slice(0, -1);
-            const imperCore = isPronominal ? splitFrImperativeSuffix(imperRaw).verb : imperRaw;
-            const isIrr = !!(expected && imperCore.toLowerCase() !== expected.toLowerCase());
-
-            let inner;
-            if (isIrr) {
-                if (isPronominal) {
-                    const { verb, suffix } = splitFrImperativeSuffix(imperRaw);
-                    inner = `<span class="irregular">${escapeHtml(verb)}</span>${escapeHtml(suffix)} !`;
-                } else {
-                    inner = `<span class="irregular">${escapeHtml(imperRaw)}</span> !`;
-                }
-            } else {
-                inner = `${escapeHtml(imperRaw)} !`;
-            }
-            const reason = isIrr
-                ? `Irregular imperative (differs from present «${actualPres}»)`
-                : droppedS
-                    ? 'Regular -er imperative (matches present, drops final -s)'
-                    : 'Regular imperative (matches present indicative)';
-            html += renderFormCell({ form: imperRaw, ipa: imperObj.ipa || '' }, inner, {
-                pronoun: `(${persons[i]})`,
-                meta: `${tips.imper.title} · ${PERSON_META_LABELS[i]}`,
-                reason,
-                isIrregular: isIrr
-            });
-        } else {
-            html += '<td>—</td>';
-        }
-        html += '</tr>';
-    }
-    html += '</tbody></table></div></div>';
-
-    const hint = anyAudioInTable
-        ? 'Hover headers & cells for tense and irregularity notes · click ▸ to listen'
-        : 'Hover headers & cells for tense and irregularity explanations';
-    html += `<div class="conj-hint">${hint}</div></div>`;
-    return html;
+    return null;
 }
 
-// --- Spanish Conjugation Engine + Explanations ---
-
-const ES_BAD_FORM_TAGS = new Set(['combined-form', 'multiword-construction', 'table-tags', 'inflection-template', 'archaic', 'obsolete', 'dated', 'rare', 'nonstandard']);
-
-function splitEsProclitic(form) {
-    const m = form.match(/^((?:me |te |se |nos |os ))(.*)$/i);
-    if (m) return { prefix: m[1], verb: m[2] };
-    return { prefix: '', verb: form };
-}
-
-function splitEsEnclitic(form) {
-    const m = form.match(/^(.*?)(te|se|nos|os)$/i);
-    if (m && m[1].length >= 1) return { verb: m[1], suffix: m[2] };
-    return { verb: form, suffix: '' };
-}
-
-function getEsPastParticiple(entry) {
+function extractFrConjugationData(entry, slot) {
     const forms = entry.forms || [];
-    const match = forms.find(f => {
-        const t = f.tags || [];
-        return t.includes('participle') && t.includes('past') && !t.includes('f') && !t.includes('plural') && !t.some(x => ES_BAD_FORM_TAGS.has(x));
-    });
-    return match && match.form !== '-' ? match.form : '—';
-}
-
-function computeEsPerfecto(entry) {
     const word = entry.word;
-    const isReflexive = word.endsWith('se') && word.length > 3;
-    const pp = getEsPastParticiple(entry);
-    if (pp === '—') return { pp, forms: ['—', '—', '—', '—', '—', '—'] };
+    const pTags = [
+        ['first-person', 'singular'], ['second-person', 'singular'], ['third-person', 'singular'],
+        ['first-person', 'plural'], ['second-person', 'plural'], ['third-person', 'plural'],
+    ];
+    const get = (tenseTags, personIdx, excl = []) => findFormByTags(forms, [...tenseTags, ...pTags[personIdx]], excl);
 
-    // Detect defective/impersonal verb (missing both 1sg & 2sg present)
-    const forms = entry.forms || [];
-    const hasPres = (pIdx) => {
-        const [p, n] = PERSON_TAGS[pIdx];
-        return forms.some(f => {
-            const t = f.tags || [];
-            return t.includes('indicative') && t.includes('present') && t.includes(p) && t.includes(n) && !t.includes('vos-form') && !t.some(x => ES_BAD_FORM_TAGS.has(x)) && f.form && f.form !== '-';
+    const presPart = findFormByTags(forms, ['participle', 'present'])?.form || '';
+    const pastPartObj = findFormByTags(forms, ['participle', 'past'], ['f', 'plural']);
+    const pp = pastPartObj?.form || '';
+
+    const isSen = word.startsWith("s'en ");
+    const isPronom = isSen || word.startsWith('se ') || word.startsWith("s'");
+    const usesEtre = entry.aux === 'être' || isPronom;
+
+    // Detect truly impersonal verbs (ONLY 3rd sg exists in present, never defective verbs like clore!)
+    const presentCounts = [0, 1, 2, 3, 4, 5].map((i) => Boolean(get(['indicative', 'present'], i)));
+    const isImpersonal = presentCounts[2] && !presentCounts[0] && !presentCounts[1] && !presentCounts[3] && !presentCounts[4] && !presentCounts[5];
+
+    const buildTense = (tenseKey, reqTags, excl = []) =>
+        [0, 1, 2, 3, 4, 5].map((i) => {
+            const f = get(reqTags, i, excl);
+            if (!f) return null;
+            return { form: f.form, ipa: f.ipa || '', audioUrl: slot.formAudio[`${word}|verb|${f.form}`] || null };
         });
+
+    const pcomp = [0, 1, 2, 3, 4, 5].map((i) => {
+        if (!pp) return null;
+        if (isImpersonal && i !== 2) return null;
+        if (usesEtre) {
+            const agr = ['(e)', '(e)', '(e)', '(e)s', '(e)(s)', '(e)s'][i];
+            const aux = isSen
+                ? ["m'en suis", "t'en es", "s'en est", 'nous en sommes', 'vous en êtes', "s'en sont"][i]
+                : isPronom
+                    ? ['me suis', "t'es", "s'est", 'nous sommes', 'vous êtes', 'se sont'][i]
+                    : ['suis', 'es', 'est', 'sommes', 'êtes', 'sont'][i];
+            const plainAux = `${aux} ${pp}`;
+            return { form: `${aux} ${pp}${agr}`, plain: plainAux, ipa: pastPartObj?.ipa || '', audioUrl: null, auxNote: isPronom ? 'Pronominal verb: auxiliary être (agreement depends on direct object)' : 'Movement/state verb: auxiliary être + agreement' };
+        }
+        const aux = ['ai', 'as', 'a', 'avons', 'avez', 'ont'][i];
+        return { form: `${aux} ${pp}`, plain: `${aux} ${pp}`, ipa: pastPartObj?.ipa || '', audioUrl: null, auxNote: 'Auxiliary avoir + past participle' };
+    });
+
+    const imper = [0, 1, 2, 3, 4, 5].map((i) => {
+        if (![1, 3, 4].includes(i)) return null;
+        const f = get(['imperative'], i, ['past', 'negative']);
+        if (!f) return null;
+        return { form: f.form, ipa: f.ipa || '', audioUrl: slot.formAudio[`${word}|verb|${f.form}`] || null };
+    });
+
+    const data = {
+        pres: buildTense('pres', ['indicative', 'present']),
+        imp: buildTense('imp', ['indicative', 'imperfect']),
+        fut: buildTense('fut', ['indicative', 'future']),
+        cond: buildTense('cond', ['conditional']),
+        subj: buildTense('subj', ['subjunctive', 'present']),
+        pcomp,
+        psim: buildTense('psim', ['indicative', 'past', 'historic']),
+        simp: buildTense('simp', ['subjunctive', 'imperfect']),
+        imper,
     };
-    const isImpersonal = !hasPres(0) && !hasPres(1) && hasPres(2);
-    const aux = isReflexive
-        ? ['me he', 'te has', 'se ha', 'nos hemos', 'os habéis', 'se han']
-        : ['he', 'has', 'ha', 'hemos', 'habéis', 'han'];
 
-    const out = aux.map((a, i) => (isImpersonal && !hasPres(i)) ? '—' : `${a} ${pp}`);
-    return { pp, forms: out };
+    const corner2 = [presPart, pp].filter(Boolean).join(' · ') || '—';
+    return {
+        data,
+        corner1: word,
+        corner2,
+        sections: [
+            ['pres', 'imp', 'fut', 'cond', 'subj'],
+            ['pcomp', 'psim', 'simp', 'imper'],
+        ],
+        wideTense: 'pcomp',
+        allTenses: ['pres', 'imp', 'fut', 'cond', 'subj', 'pcomp', 'psim', 'simp', 'imper'],
+    };
 }
 
-function explainEsForm(verbCore, naive, baseVerb, group, tenseKey, personIdx) {
-    if (!naive || !group) return { isIrregular: false, reason: 'Standard conjugation' };
-    const low = verbCore.toLowerCase();
-    const naiveLow = naive.toLowerCase();
-    if (low === naiveLow) {
-        return { isIrregular: false, reason: `Regular -${group} ending` };
-    }
-    // Monosyllable or accent-only shift
-    if (normalize(low) === normalize(naiveLow)) {
-        if (low.length <= 3) return { isIrregular: true, reason: `No written accent on monosyllable (regular: «${naive}»)` };
-        return { isIrregular: true, reason: `Hiatus / stress accent shift (regular -${group}: «${naive}»)` };
-    }
-
-    const stem = baseVerb.slice(0, -2);
-    const ending = naiveLow.slice(stem.length);
-    const actualStem = ending && low.endsWith(ending) ? low.slice(0, low.length - ending.length) : null;
-
-    // 1. Stem-change vowel diff (e->ie, o->ue, e->i, o->u, u->ue, i->ie)
-    if (actualStem) {
-        const pairs = [
-            ['e', 'ie'], ['o', 'ue'], ['e', 'i'], ['o', 'u'], ['u', 'ue'], ['i', 'ie']
-        ];
-        for (const [fromV, toV] of pairs) {
-            const lastIdx = stem.lastIndexOf(fromV);
-            if (lastIdx >= 0) {
-                const expectedStem = stem.slice(0, lastIdx) + toV + stem.slice(lastIdx + fromV.length);
-                if (normalize(actualStem) === normalize(expectedStem)) {
-                    return { isIrregular: true, reason: `Stem change ${fromV}→${toV} (regular -${group}: «${naive}»)` };
-                }
-            }
-        }
-        // Orthographic consonant preservation changes
-        if (baseVerb.endsWith('car') && actualStem === stem.slice(0, -1) + 'qu') {
-            return { isIrregular: true, reason: `Spelling change c→qu before e (regular: «${naive}»)` };
-        }
-        if (baseVerb.endsWith('gar') && actualStem === stem + 'u') {
-            return { isIrregular: true, reason: `Spelling change g→gu before e (regular: «${naive}»)` };
-        }
-        if (baseVerb.endsWith('zar') && actualStem === stem.slice(0, -1) + 'c') {
-            return { isIrregular: true, reason: `Spelling change z→c before e (regular: «${naive}»)` };
-        }
-        if ((baseVerb.endsWith('ger') || baseVerb.endsWith('gir')) && actualStem === stem.slice(0, -1) + 'j') {
-            return { isIrregular: true, reason: `Spelling change g→j before a/o (regular: «${naive}»)` };
-        }
-        if (baseVerb.endsWith('guir') && actualStem === stem.slice(0, -1)) {
-            return { isIrregular: true, reason: `Spelling change gu→g before a/o (regular: «${naive}»)` };
-        }
-        if ((baseVerb.endsWith('cer') || baseVerb.endsWith('cir')) && actualStem.endsWith('zc')) {
-            return { isIrregular: true, reason: `Irregular -zc- stem (regular -${group}: «${naive}»)` };
-        }
-        if (baseVerb.endsWith('uir') && actualStem === stem + 'y') {
-            return { isIrregular: true, reason: `Epenthetic -y- stem in -uir verb (regular: «${naive}»)` };
-        }
-        if (actualStem.endsWith('g') && !stem.endsWith('g') && (tenseKey === 'pres' || tenseKey === 'subj')) {
-            return { isIrregular: true, reason: `Irregular -go / -g- stem (regular -${group}: «${naive}»)` };
-        }
-    }
-
-    // 2. Intervocalic i -> y (leyó, oyeron, leyendo, construyó)
-    if (low.includes('y') && !naiveLow.includes('y') && normalize(low.replace('y', 'i')) === normalize(naiveLow)) {
-        return { isIrregular: true, reason: `Spelling change i→y between vowels (regular: «${naive}»)` };
-    }
-
-    // 3. Syncopated future / conditional stem (tendré, podré, haré, diré, saldré, sabré)
-    if (tenseKey === 'fut' || tenseKey === 'cond') {
-        return { isIrregular: true, reason: `Irregular future stem (regular -${group}: «${naive}»)` };
-    }
-    if (tenseKey === 'pret') {
-        return { isIrregular: true, reason: `Irregular preterite stem (regular -${group}: «${naive}»)` };
-    }
-    if (tenseKey === 'simp') {
-        return { isIrregular: true, reason: `Built from irregular 3pl preterite stem (regular: «${naive}»)` };
-    }
-    if (tenseKey === 'pres' && personIdx === 0 && low.endsWith('go') && !naiveLow.endsWith('go')) {
-        return { isIrregular: true, reason: `Irregular -go yo-form (regular -${group}: «${naive}»)` };
-    }
-    return { isIrregular: true, reason: `Irregular (regular -${group} would be «${naive}»)` };
-}
-
-function buildEsConjugationTables(entry, matchedForm = null) {
-    const forms = entry.forms;
+function extractEsConjugationData(entry, slot) {
+    const forms = entry.forms || [];
     const word = entry.word;
-    const persons = LANG_CONFIG.es.persons;
-    const tips = ES_TENSE_TIPS;
-    const matchedNorm = matchedForm ? normalize(matchedForm) : null;
-
     const isReflexive = word.endsWith('se') && word.length > 3;
-    const baseVerb = isReflexive ? word.slice(0, -2) : word;
-    const group = baseVerb.endsWith('ar') ? 'ar'
-        : baseVerb.endsWith('er') ? 'er'
-        : (baseVerb.endsWith('ir') || baseVerb.endsWith('ír')) ? 'ir' : null;
 
-    function getNaiveForm(tenseKey, personIdx) {
-        if (!group) return null;
-        const endings = {
-            ar: {
-                pres: ['o', 'as', 'a', 'amos', 'áis', 'an'],
-                pret: ['é', 'aste', 'ó', 'amos', 'asteis', 'aron'],
-                imp: ['aba', 'abas', 'aba', 'ábamos', 'abais', 'aban'],
-                fut: ['aré', 'arás', 'ará', 'aremos', 'aréis', 'arán'],
-                cond: ['aría', 'arías', 'aría', 'aríamos', 'aríais', 'arían'],
-                subj: ['e', 'es', 'e', 'emos', 'éis', 'en'],
-                simp: ['ara', 'aras', 'ara', 'áramos', 'arais', 'aran'],
-                imper: [null, 'a', 'e', 'emos', 'ad', 'en'],
-            },
-            er: {
-                pres: ['o', 'es', 'e', 'emos', 'éis', 'en'],
-                pret: ['í', 'iste', 'ió', 'imos', 'isteis', 'ieron'],
-                imp: ['ía', 'ías', 'ía', 'íamos', 'íais', 'ían'],
-                fut: ['eré', 'erás', 'erá', 'eremos', 'eréis', 'erán'],
-                cond: ['ería', 'erías', 'ería', 'eríamos', 'eríais', 'erían'],
-                subj: ['a', 'as', 'a', 'amos', 'áis', 'an'],
-                simp: ['iera', 'ieras', 'iera', 'iéramos', 'ierais', 'ieran'],
-                imper: [null, 'e', 'a', 'amos', 'ed', 'an'],
-            },
-            ir: {
-                pres: ['o', 'es', 'e', 'imos', 'ís', 'en'],
-                pret: ['í', 'iste', 'ió', 'imos', 'isteis', 'ieron'],
-                imp: ['ía', 'ías', 'ía', 'íamos', 'íais', 'ían'],
-                fut: ['iré', 'irás', 'irá', 'iremos', 'iréis', 'irán'],
-                cond: ['iría', 'irías', 'iría', 'iríamos', 'iríais', 'irían'],
-                subj: ['a', 'as', 'a', 'amos', 'áis', 'an'],
-                simp: ['iera', 'ieras', 'iera', 'iéramos', 'ierais', 'ieran'],
-                imper: [null, 'e', 'a', 'amos', 'id', 'an'],
-            }
-        };
-        const stem = baseVerb.slice(0, -2);
-        const end = endings[group][tenseKey]?.[personIdx];
-        return end !== undefined && end !== null ? stem + end : null;
-    }
-
-    function findForm(requiredTags, personIdx, excludeTags = []) {
-        const [person, number] = PERSON_TAGS[personIdx];
-        const match = forms.find(f => {
-            const tags = f.tags || [];
-            if (tags.some(t => ES_BAD_FORM_TAGS.has(t))) return false;
-            if (excludeTags.some(t => tags.includes(t))) return false;
-            return requiredTags.every(t => tags.includes(t)) && tags.includes(person) && tags.includes(number);
-        });
-        if (!match || match.form === '-') return { form: '—', ipa: '' };
-        return { form: match.form, ipa: match.ipa || '' };
-    }
-
-    function renderFormInner(form, isIrregular) {
-        if (form === '—') return '—';
-        if (!isIrregular) return escapeHtml(form);
-        if (isReflexive) {
-            const { prefix, verb } = splitEsProclitic(form);
-            if (prefix && verb) return `${escapeHtml(prefix)}<span class="irregular">${escapeHtml(verb)}</span>`;
-        }
-        return `<span class="irregular">${escapeHtml(form)}</span>`;
-    }
-
-    // Gerundio & Past Participle
-    const gerObj = forms.find(f => {
-        const t = f.tags || [];
-        return t.includes('gerund') && !t.includes('first-person') && !t.includes('second-person') && !t.includes('third-person') && !t.some(x => ES_BAD_FORM_TAGS.has(x));
-    });
-    const gerForm = gerObj?.form && gerObj.form !== '-' ? gerObj.form : '—';
-    const naiveGer = group === 'ar' ? baseVerb.slice(0, -2) + 'ando' : group ? baseVerb.slice(0, -2) + 'iendo' : null;
-    const gerCore = isReflexive ? splitEsEnclitic(gerForm).verb : gerForm;
-    const gerIrr = !!(gerForm !== '—' && naiveGer && normalize(gerCore) !== normalize(naiveGer));
-
-    const perfInfo = computeEsPerfecto(entry);
-    const pp = perfInfo.pp;
-    const naivePP = group === 'ar' ? baseVerb.slice(0, -2) + 'ado' : group ? baseVerb.slice(0, -2) + 'ido' : null;
-    const ppIrr = !!(pp !== '—' && naivePP && pp.toLowerCase() !== naivePP.toLowerCase());
-    const ppAudioUrl = pp !== '—' ? formAudio?.[pp.toLowerCase()] : null;
-
-    let anyAudioInTable = false;
-
-    function renderHeaderTh(label, tipKey, extraCls = '', customTip = null) {
-        const base = customTip || tips[tipKey];
-        const tipId = registerTip({ kind: 'header', ...base });
-        const cls = ['conj-th-tip', extraCls].filter(Boolean).join(' ');
-        return `<th class="${cls}" data-tip-id="${tipId}" tabindex="0">${label}</th>`;
-    }
-
-    function renderFormCell(fObj, innerHtml, { pronoun, meta, reason, isIrregular, extra = null, matchCandidates = [] }) {
-        const rawForm = fObj?.form || '—';
-        if (rawForm === '—') return '<td>—</td>';
-        const ipa = fObj.ipa || '';
-        const audioUrl = formAudio?.[rawForm.toLowerCase()] || null;
-        if (audioUrl) anyAudioInTable = true;
-
-        const isMatched = matchedNorm && (
-            normalize(rawForm) === matchedNorm ||
-            matchCandidates.some(c => c && normalize(c) === matchedNorm)
-        );
-        const classes = ['conj-cell'];
-        if (audioUrl) classes.push('has-audio');
-        if (isMatched) classes.push('matched-form');
-
-        const tipId = registerTip({
-            kind: 'cell',
-            pronoun,
-            form: rawForm,
-            ipa,
-            meta,
-            reason,
-            isIrregular,
-            extra,
-            hasAudio: !!audioUrl
-        });
-        const ipaAttr = ipa ? ` data-ipa="${escapeHtml(ipa)}"` : '';
-        const audioAttr = audioUrl ? ` data-action="play-audio" data-audio="${escapeHtml(audioUrl)}"` : '';
-        return `<td class="${classes.join(' ')}" data-tip-id="${tipId}" tabindex="0"${ipaAttr}${audioAttr}>${innerHtml}</td>`;
-    }
-
-    // Option B layout: T1 = 5 Simple Indicative tenses | T2 = Compound + Moods
-    const mainTenses = [
-        { tags: ['indicative', 'present'], exclude: ['vos-form'], name: 'Pres', key: 'pres' },
-        { tags: ['indicative', 'preterite'], exclude: [], name: 'Pret', key: 'pret' },
-        { tags: ['indicative', 'imperfect'], exclude: [], name: 'Imp', key: 'imp' },
-        { tags: ['indicative', 'future'], exclude: [], name: 'Fut', key: 'fut' },
-        { tags: ['conditional'], exclude: [], name: 'Cond', key: 'cond' },
+    const pTags = [
+        ['first-person', 'singular'],
+        ['second-person', 'singular'],
+        ['third-person', 'singular'],
+        ['first-person', 'plural'],
+        ['second-person', 'plural'],
+        ['third-person', 'plural'],
     ];
 
-    const col0Ch = Math.max(LANG_CONFIG.es.col0MinCh, Math.min(16, Math.max(word.length, gerForm.length)));
+    const get = (tenseTags, personIdx, excl = []) => {
+        const extraExcl = personIdx === 1 ? ['vos-form', 'formal', 'second-person-semantically', ...excl] : excl;
+        return findFormByTags(forms, [...tenseTags, ...pTags[personIdx]], extraExcl);
+    };
 
-    let html = '<div class="conjugation-tables-outer"><div class="conjugation-tables-wrap">';
-    html += `<div class="conjugation-tables" style="--conj-col0-ch: ${col0Ch}">`;
+    const gerund = findFormByTags(forms, ['gerund'])?.form || '';
+    const pastPartObj = findFormByTags(forms, ['participle', 'past'], ['f', 'plural']);
+    const pp = pastPartObj?.form || '';
 
-    // Table 1
-    const infMeta = isReflexive ? `Reflexive${group ? ' · -' + group : ''}` : group ? `-${group} verb` : 'Spanish verb';
-    html += '<table><colgroup><col class="col-person"></colgroup><thead><tr>';
-    html += renderHeaderTh(escapeHtml(word), 'inf', 'inf-cell', {
-        title: word,
-        ipa: entry.ipa || '',
-        meta: `${tips.inf.title} · ${infMeta}`,
-        body: tips.inf.body,
-        cue: tips.inf.cue
-    });
-    for (const t of mainTenses) html += renderHeaderTh(t.name, t.key);
-    html += '</tr></thead><tbody>';
+    const presentCounts = [0, 1, 2, 3, 4, 5].map((i) => Boolean(get(['indicative', 'present'], i)));
+    const isImpersonal = presentCounts[2] && !presentCounts[0] && !presentCounts[1] && !presentCounts[3] && !presentCounts[4] && !presentCounts[5];
 
-    for (let i = 0; i < 6; i++) {
-        const zebra = i % 2 === 0 ? ' class="zebra"' : '';
-        html += `<tr${zebra}><td class="person-label">${persons[i]}</td>`;
-        for (const t of mainTenses) {
-            const fObj = findForm(t.tags, i, t.exclude);
-            // Special case: haber 3sg Pres shows both "ha / hay"
-            if (word === 'haber' && t.key === 'pres' && i === 2) {
-                html += renderFormCell({ form: 'ha / hay', ipa: fObj.ipa }, '<span class="irregular">ha / hay</span>', {
-                    pronoun: persons[i],
-                    meta: `${tips.pres.title} · ${PERSON_META_LABELS[i]}`,
-                    reason: 'Irregular auxiliary «ha» + impersonal «hay»',
-                    isIrregular: true,
-                    extra: 'Impersonal: hay ("there is / there are")',
-                    matchCandidates: ['ha', 'hay']
-                });
-                continue;
+    const buildTense = (reqTags, excl = [], altExtraFn = null) =>
+        [0, 1, 2, 3, 4, 5].map((i) => {
+            const f = get(reqTags, i, excl);
+            if (!f) return null;
+            let formText = f.form;
+            if (word === 'haber' && reqTags.includes('present') && reqTags.includes('indicative') && i === 2 && formText === 'ha') {
+                formText = 'ha / hay';
             }
-            const naive = getNaiveForm(t.key, i);
-            const core = isReflexive ? splitEsProclitic(fObj.form).verb : fObj.form;
-            const expl = explainEsForm(core, naive, baseVerb, group, t.key, i);
-            html += renderFormCell(fObj, renderFormInner(fObj.form, expl.isIrregular), {
-                pronoun: persons[i],
-                meta: `${tips[t.key].title} · ${PERSON_META_LABELS[i]}`,
-                reason: expl.reason,
-                isIrregular: expl.isIrregular
-            });
-        }
-        html += '</tr>';
-    }
-    html += '</tbody></table>';
-
-    // Table 2: Gerundio | Perf | Subj | S.Imp | Impér
-    const gerDisplay = gerIrr
-        ? (isReflexive ? `<span class="irregular">${escapeHtml(splitEsEnclitic(gerForm).verb)}</span>${escapeHtml(splitEsEnclitic(gerForm).suffix)}` : `<span class="irregular">${escapeHtml(gerForm)}</span>`)
-        : escapeHtml(gerForm);
-
-    html += '<table><colgroup><col class="col-person"></colgroup><thead><tr>';
-    html += renderHeaderTh(gerDisplay, 'ger', 'inf-cell', {
-        title: gerForm !== '—' ? gerForm : tips.ger.title,
-        ipa: gerObj?.ipa || '',
-        meta: tips.ger.title,
-        body: tips.ger.body,
-        cue: tips.ger.cue,
-        isIrregular: gerIrr,
-        reason: gerForm === '—' ? null : gerIrr ? `Irregular gerundio (regular: «${naiveGer}»)` : `Regular -${group || 'ndo'} gerundio`
-    });
-    html += renderHeaderTh('Perf', 'perf');
-    html += renderHeaderTh('Subj', 'subj');
-    html += renderHeaderTh('S.Imp', 'simp');
-    html += renderHeaderTh('Impér', 'imper');
-    html += '</tr></thead><tbody>';
-
-    const imperMetaLabels = [null, 'tú (informal)', 'usted (formal)', 'nosotros', 'vosotros (Spain)', 'ustedes'];
-
-    for (let i = 0; i < 6; i++) {
-        const zebra = i % 2 === 0 ? ' class="zebra"' : '';
-        html += `<tr${zebra}><td class="person-label">${persons[i]}</td>`;
-
-        // Perf
-        const perfStr = perfInfo.forms[i];
-        if (perfStr === '—') {
-            html += '<td>—</td>';
-        } else {
-            let perfInner;
-            if (ppIrr) {
-                const parts = perfStr.split(' ');
-                const ppPart = parts.pop();
-                perfInner = `${escapeHtml(parts.join(' '))} <span class="irregular">${escapeHtml(ppPart)}</span>`;
-            } else {
-                perfInner = escapeHtml(perfStr);
-            }
-            const perfMatched = matchedNorm && normalize(pp) === matchedNorm;
-            const perfCls = ['conj-cell'];
-            if (ppAudioUrl) { perfCls.push('has-audio'); anyAudioInTable = true; }
-            if (perfMatched) perfCls.push('matched-form');
-            const perfTipId = registerTip({
-                kind: 'cell',
-                pronoun: persons[i],
-                form: perfStr,
-                ipa: '',
-                meta: `${tips.perf.title} · ${PERSON_META_LABELS[i]}`,
-                reason: ppIrr ? `Irregular past participle (regular -${group}: «${naivePP}»)` : `Regular compound past (haber + invariant -${group || 'do'} participle)`,
-                isIrregular: ppIrr,
-                extra: word === 'haber' && i === 2 ? 'Impersonal: ha habido ("there has/have been")' : null,
-                hasAudio: !!ppAudioUrl
-            });
-            const perfAudioAttr = ppAudioUrl ? ` data-action="play-audio" data-audio="${escapeHtml(ppAudioUrl)}"` : '';
-            html += `<td class="${perfCls.join(' ')}" data-tip-id="${perfTipId}" tabindex="0"${perfAudioAttr}>${perfInner}</td>`;
-        }
-
-        // Subj
-        const subjObj = findForm(['subjunctive', 'present'], i, ['vos-form']);
-        const subjNaive = getNaiveForm('subj', i);
-        const subjCore = isReflexive ? splitEsProclitic(subjObj.form).verb : subjObj.form;
-        const subjExpl = explainEsForm(subjCore, subjNaive, baseVerb, group, 'subj', i);
-        html += renderFormCell(subjObj, renderFormInner(subjObj.form, subjExpl.isIrregular), {
-            pronoun: persons[i],
-            meta: `${tips.subj.title} · ${PERSON_META_LABELS[i]}`,
-            reason: subjExpl.reason,
-            isIrregular: subjExpl.isIrregular
+            const extra = altExtraFn ? altExtraFn(i) : '';
+            return { form: formText, ipa: f.ipa || '', audioUrl: slot.formAudio[`${word}|verb|${f.form}`] || null, extra };
         });
 
-        // S.Imp (-ra primary, -se alternate in tooltip!)
-        const simpObj = findForm(['subjunctive', 'imperfect'], i, ['imperfect-se']);
-        const simpSeObj = findForm(['subjunctive', 'imperfect', 'imperfect-se'], i);
-        const simpNaive = getNaiveForm('simp', i);
-        const simpCore = isReflexive ? splitEsProclitic(simpObj.form).verb : simpObj.form;
-        const simpExpl = explainEsForm(simpCore, simpNaive, baseVerb, group, 'simp', i);
-        html += renderFormCell(simpObj, renderFormInner(simpObj.form, simpExpl.isIrregular), {
-            pronoun: persons[i],
-            meta: `${tips.simp.title} · ${PERSON_META_LABELS[i]}`,
-            reason: simpExpl.reason,
-            isIrregular: simpExpl.isIrregular,
-            extra: simpSeObj.form !== '—' ? `Also -se form: ${simpSeObj.form}` : null,
-            matchCandidates: simpSeObj.form !== '—' ? [simpSeObj.form] : []
-        });
+    const haberAux = ['he', 'has', 'ha', 'hemos', 'habéis', 'han'];
+    const reflPron = ['me', 'te', 'se', 'nos', 'os', 'se'];
+    const perf = [0, 1, 2, 3, 4, 5].map((i) => {
+        if (!pp) return null;
+        if (isImpersonal && i !== 2) return null;
+        const form = isReflexive ? `${reflPron[i]} ${haberAux[i]} ${pp}` : `${haberAux[i]} ${pp}`;
+        return { form, plain: form, ipa: pastPartObj?.ipa || '', audioUrl: null, auxNote: 'Auxiliary haber + participio' };
+    });
 
-        // Impér (rows 1..5: tú, usted, nosotros, vosotros, ustedes)
-        if (i === 0) {
-            html += '<td>—</td>';
-        } else {
-            const excl = (i === 1 || i === 4) ? ['formal', 'negative', 'vos-form'] : ['negative', 'vos-form'];
-            const impObj = findForm(['imperative'], i, excl);
-            if (impObj.form === '—') {
-                html += '<td>—</td>';
-            } else {
-                const naiveImp = getNaiveForm('imper', i);
-                let isIrr = false;
-                let reason = `Regular -${group || ''} imperative`;
-                let inner = `${escapeHtml(impObj.form)} !`;
+    const simp = buildTense(['subjunctive', 'imperfect'], ['imperfect-se'], (i) => {
+        const seForm = get(['subjunctive', 'imperfect-se'], i);
+        return seForm ? `Alternate -se form: ${seForm.form}` : '';
+    });
 
-                if (naiveImp) {
-                    if (isReflexive) {
-                        const { verb, suffix } = splitEsEnclitic(impObj.form);
-                        let restored = verb;
-                        if (suffix === 'nos' && !restored.endsWith('s')) restored += 's';
-                        else if (suffix === 'os' && !restored.endsWith('d')) restored += 'd';
-                        isIrr = normalize(restored) !== normalize(naiveImp);
-                        if (isIrr) {
-                            const expl = explainEsForm(restored, naiveImp, baseVerb, group, 'imper', i);
-                            reason = expl.reason;
-                            inner = `<span class="irregular">${escapeHtml(verb)}</span>${escapeHtml(suffix)} !`;
-                        } else {
-                            reason = `Regular reflexive imperative (-${group} + ${suffix})`;
-                        }
-                    } else {
-                        const expl = explainEsForm(impObj.form, naiveImp, baseVerb, group, 'imper', i);
-                        isIrr = expl.isIrregular;
-                        reason = expl.reason;
-                        if (isIrr) inner = `<span class="irregular">${escapeHtml(impObj.form)}</span> !`;
-                    }
-                }
+    const imper = [0, 1, 2, 3, 4, 5].map((i) => {
+        if (i === 0) return null;
+        let f = null;
+        if (i === 1) f = get(['imperative', 'affirmative'], 1) || get(['imperative'], 1, ['negative']);
+        else if (i === 2) f = findFormByTags(forms, ['imperative', 'affirmative', 'formal', 'singular']) || get(['imperative', 'affirmative'], 2) || get(['imperative'], 2, ['negative']);
+        else if (i === 3) f = get(['imperative', 'affirmative'], 3) || get(['imperative'], 3, ['negative']);
+        else if (i === 4) f = get(['imperative', 'affirmative'], 4) || get(['imperative'], 4, ['negative']);
+        else if (i === 5) f = findFormByTags(forms, ['imperative', 'affirmative', 'formal', 'plural']) || get(['imperative', 'affirmative'], 5) || get(['imperative'], 5, ['negative']);
+        if (!f) return null;
+        const neg = get(['imperative', 'negative'], i) || (i === 2 ? findFormByTags(forms, ['imperative', 'negative', 'formal', 'singular']) : i === 5 ? findFormByTags(forms, ['imperative', 'negative', 'formal', 'plural']) : null);
+        const extra = neg ? `Negative: no ${neg.form}` : '';
+        return { form: f.form, ipa: f.ipa || '', audioUrl: slot.formAudio[`${word}|verb|${f.form}`] || null, extra };
+    });
 
-                // Negative imperative cue (Wiktionary stores without leading "no ")
-                const negObj = findForm(['imperative', 'negative'], i, ['vos-form']);
-                const negRaw = negObj.form !== '—' ? negObj.form : (subjObj.form !== '—' ? subjObj.form : null);
-                const negForm = negRaw ? (negRaw.toLowerCase().startsWith('no ') ? negRaw : `no ${negRaw}`) : null;
-                html += renderFormCell(impObj, inner, {
-                    pronoun: `(${imperMetaLabels[i]})`,
-                    meta: `${tips.imper.title} · ${imperMetaLabels[i]}`,
-                    reason,
-                    isIrregular: isIrr,
-                    extra: negForm ? `Negative: ${negForm}` : null
-                });
-            }
-        }
-        html += '</tr>';
-    }
-    html += '</tbody></table></div></div>';
+    const data = {
+        pres: buildTense(['indicative', 'present']),
+        pret: buildTense(['indicative', 'preterite']),
+        imp: buildTense(['indicative', 'imperfect']),
+        fut: buildTense(['indicative', 'future']),
+        cond: buildTense(['conditional']),
+        perf,
+        subj: buildTense(['subjunctive', 'present']),
+        simp,
+        imper,
+    };
 
-    const hint = anyAudioInTable
-        ? 'Hover headers & cells for tense and irregularity notes · click ▸ to listen'
-        : 'Hover headers & cells for tense and irregularity explanations';
-    html += `<div class="conj-hint">${hint}</div></div>`;
-    return html;
+    const corner2 = [gerund, pp].filter(Boolean).join(' · ') || '—';
+    return {
+        data,
+        corner1: word,
+        corner2,
+        sections: [
+            ['pres', 'pret', 'imp', 'fut', 'cond'],
+            ['perf', 'subj', 'simp', 'imper'],
+        ],
+        wideTense: 'perf',
+        allTenses: ['pres', 'pret', 'imp', 'fut', 'cond', 'perf', 'subj', 'simp', 'imper'],
+    };
 }
 
-function toggleConjugation(entryId, btn) {
-    const entryEl = document.getElementById(entryId);
-    if (!entryEl) return;
-    const existing = entryEl.querySelector('.conjugation-tables-outer');
-    if (existing) {
-        hideConjTooltip();
-        existing.remove();
-        if (btn) btn.setAttribute('aria-expanded', 'false');
-        return;
-    }
-
-    const meta = renderedEntries.get(entryId);
-    if (!meta || !meta.entry?.forms) return;
-
-    const tablesHtml = meta.lang === 'es'
-        ? buildEsConjugationTables(meta.entry, meta.matchedForm)
-        : buildFrConjugationTables(meta.entry, meta.matchedForm);
-
-    const header = entryEl.querySelector('.entry-header');
-    header.insertAdjacentHTML('afterend', tablesHtml);
-    const outerEl = entryEl.querySelector('.conjugation-tables-outer');
-    if (outerEl) {
-        syncTableScrollHints(outerEl);
-        const wrap = outerEl.querySelector('.conjugation-tables-wrap');
-        wrap?.addEventListener('scroll', () => {
-            syncTableScrollHints(outerEl);
-            hideConjTooltip();
-        }, { passive: true });
-    }
-    if (btn) btn.setAttribute('aria-expanded', 'true');
+function formatLearnerRule(reason) {
+    if (!reason) return '';
+    return reason
+        .replace(/\bSuppletive\b/g, 'Irregular')
+        .replace(/\bsuppletive\b/g, 'irregular')
+        .replace(/\bEpenthetic -y- stem\b/gi, 'Adds -y- to stem')
+        .replace(/\bSyncopated\b/g, 'Shortened');
 }
 
-// --- Autocomplete (Auto / Target / EN) ---
-
-function getTargetSuggestions(query, limit = 8) {
-    const q = normalize(query);
-    if (!q) return [];
-    const results = [];
-    const seen = new Set();
-    const tCode = activeLang;
-
-    const exactWords = wordNormMap.get(q);
-    if (exactWords) {
-        for (const w of exactWords) {
-            if (!isVulgarWord(w) && !seen.has(w)) {
-                seen.add(w);
-                results.push({ word: w, type: 'target', lang: tCode, rank: wordRank.has(w) ? wordRank.get(w) : 1e9, exact: 0 });
-                if (results.length >= limit) return results;
-            }
-        }
+function getIrrMeta(entry, tenseKey, personIdx) {
+    const irr = entry.irr;
+    if (!irr) return { tier: 0, reason: '' };
+    if (tenseKey === 'pcomp' || tenseKey === 'perf') {
+        const ppIrr = irr['pp:0'];
+        if (ppIrr) return { tier: ppIrr[0], reason: formatLearnerRule(ppIrr[1]) };
+        return { tier: 0, reason: '' };
     }
-
-    const n = wordList.length;
-    for (let i = 0; i < n; i++) {
-        if (wordVulgar[i]) continue;
-        if (wordNorms[i].startsWith(q)) {
-            const w = wordList[i];
-            if (!seen.has(w)) {
-                seen.add(w);
-                results.push({ word: w, type: 'target', lang: tCode, rank: i, exact: 1 });
-                if (results.length >= limit) return results;
-            }
-        }
-    }
-
-    if (sortedFormNorms.length > 0) {
-        let idx = lowerBoundStrings(sortedFormNorms, q);
-        while (idx < sortedFormNorms.length && sortedFormNorms[idx].startsWith(q)) {
-            const hit = formNormMap.get(sortedFormNorms[idx]);
-            const rawForms = typeof hit === 'string' ? [hit] : (hit || []);
-            for (const formWord of rawForms) {
-                if (!dict.words[formWord] && !seen.has(formWord)) {
-                    const lemmas = formIndex[formWord];
-                    if (lemmas && !lemmas.some(isVulgarWord)) {
-                        seen.add(formWord);
-                        const lemRank = wordRank.has(lemmas[0]) ? wordRank.get(lemmas[0]) : 1e9;
-                        results.push({ word: formWord, type: 'form', lang: tCode, lemmas, rank: lemRank + 50, exact: 1 });
-                        if (results.length >= limit) return results;
-                    }
-                }
-            }
-            idx++;
-        }
-    }
-
-    if (q.length >= 2) {
-        for (let i = 0; i < n; i++) {
-            if (wordVulgar[i]) continue;
-            const norm = wordNorms[i];
-            if (!norm.startsWith(q) && norm.includes(q)) {
-                const w = wordList[i];
-                if (!seen.has(w)) {
-                    seen.add(w);
-                    results.push({ word: w, type: 'target', lang: tCode, rank: i + 20000, exact: 2 });
-                    if (results.length >= limit) return results;
-                }
-            }
-        }
-    }
-
-    return results;
+    const hit = irr[`${tenseKey}:${personIdx}`];
+    if (hit) return { tier: hit[0], reason: formatLearnerRule(hit[1]) };
+    return { tier: 0, reason: '' };
 }
 
-function getEnSuggestions(query, limit = 8) {
-    if (!enFrIndex || sortedEnKeys.length === 0) return [];
-    const cleaned = query.trim().toLowerCase().replace(/^to\s+/, '');
-    if (/\s/.test(cleaned)) return [];
-    const q = cleaned.replace(/[^a-z]/g, '');
-    if (!q || q !== cleaned) return [];
-
+function cellMatchesQuery(cell, queryLow, lang, exactOnly) {
+    if (!cell || !queryLow) return false;
+    const rawForms = [cell.plain || cell.form];
+    if (rawForms[0].includes(' / ')) {
+        rawForms.push(...rawForms[0].split(' / ').map((s) => s.trim()));
+    }
+    const stripRe = lang === 'fr' ? FR_PRONOMINAL_PREFIX_RE : ES_REFLEXIVE_PREFIX_RE;
     const candidates = [];
-    let idx = lowerBoundStrings(sortedEnKeys, q);
-    const maxScan = 300;
-    let scanned = 0;
-    while (idx < sortedEnKeys.length && sortedEnKeys[idx].startsWith(q) && scanned < maxScan) {
-        const enWord = sortedEnKeys[idx];
-        const targetList = enFrIndex[enWord];
-        if (targetList && targetList.length > 0) {
-            if (enWord !== q && (isVulgarWord(enWord) || isVulgarWord(targetList[0]))) {
-                idx++;
-                scanned++;
+    for (const f of rawForms) {
+        const low = f.toLowerCase();
+        candidates.push(low);
+        const stripped = low.replace(stripRe, '');
+        if (stripped !== low) candidates.push(stripped);
+        if (lang === 'fr') {
+            const noImp = low.replace(FR_IMPERATIVE_STRIP_RE, '');
+            if (noImp !== low) candidates.push(noImp);
+        }
+    }
+    if (exactOnly) return candidates.includes(queryLow);
+    const normQ = normalize(queryLow);
+    return candidates.some((c) => normalize(c) === normQ);
+}
+
+function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
+    const cfg = getCfg(lang);
+    const conj = lang === 'es' ? extractEsConjugationData(entry, slot) : extractFrConjugationData(entry, slot);
+
+    // Build cell model + accent-aware matched cell selection
+    const qLow = matchedForm ? matchedForm.toLowerCase() : null;
+    const cellsByKey = new Map();
+    const matchedExact = new Set();
+    const matchedLoose = new Set();
+
+    for (const tk of conj.allTenses) {
+        const arr = conj.data[tk] || [];
+        for (let i = 0; i < 6; i++) {
+            const c = arr[i];
+            if (!c) continue;
+            const key = `${tk}:${i}`;
+            const irr = getIrrMeta(entry, tk, i);
+            const pronoun = lang === 'fr' ? formatFrPronoun(i, c.form) : cfg.persons[i];
+            const tenseInfo = cfg.tenseMeta[tk];
+            const isCompound = tk === 'pcomp' || tk === 'perf';
+            const reason = irr.reason || c.auxNote || (isCompound ? 'Regular compound tense' : 'Regular conjugation');
+            const model = {
+                key,
+                tenseKey: tk,
+                personIdx: i,
+                form: c.form,
+                speakText: c.plain || c.form.split(' / ')[0],
+                pronoun: tk === 'imper' ? '' : pronoun,
+                personLabel: cfg.personLabels[i],
+                tenseLabel: tenseInfo.full,
+                ipa: c.ipa || '',
+                audioUrl: c.audioUrl || null,
+                tier: irr.tier,
+                reason,
+                extra: c.extra || '',
+            };
+            cellsByKey.set(key, model);
+            if (qLow) {
+                if (cellMatchesQuery(c, qLow, lang, true)) matchedExact.add(key);
+                else if (cellMatchesQuery(c, qLow, lang, false)) matchedLoose.add(key);
+            }
+        }
+    }
+
+    const activeMatches = matchedExact.size > 0 ? matchedExact : matchedLoose;
+    const defaultKey = Array.from(activeMatches)[0] || cellsByKey.keys().next().value || null;
+    const defaultTense = defaultKey ? defaultKey.split(':')[0] : conj.allTenses[0];
+
+    const renderCellButton = (tk, i, isColspan) => {
+        const key = `${tk}:${i}`;
+        const m = cellsByKey.get(key);
+        const colAttr = isColspan ? ' colspan="2"' : '';
+        if (!m) return `<td${colAttr}><span class="conj-cell" aria-hidden="true">—</span></td>`;
+        const tierCls = m.tier === 2 ? ' form--irregular' : m.tier === 1 ? ' form--pattern' : '';
+        const selCls = key === defaultKey ? ' is-selected' : '';
+        const tab = key === defaultKey ? '0' : '-1';
+        const audioIcon = `<span class="conj-audio-icon" aria-hidden="true">${speakerSvg(14)}</span>`;
+        return `<td${colAttr}><button type="button" class="conj-cell${tierCls}${selCls}" data-conj-key="${key}" data-tense="${tk}" data-row="${i}" tabindex="${tab}" lang="${lang}">${escapeHtml(m.form)}${audioIcon}</button></td>`;
+    };
+
+    const renderHeaderRow = (cornerText, tenseKeys) => {
+        let html = `<tr><th scope="col"><span class="conj-corner" lang="${lang}">${escapeHtml(cornerText)}</span></th>`;
+        for (const tk of tenseKeys) {
+            const colAttr = tk === conj.wideTense ? ' colspan="2"' : '';
+            html += `<th scope="col"${colAttr}><button type="button" class="conj-th-btn" data-tense-tip="${tk}">${escapeHtml(cfg.tenseMeta[tk].label)}</button></th>`;
+        }
+        return html + '</tr>';
+    };
+
+    // Desktop unified single 6-column table
+    let tbody1 = renderHeaderRow(conj.corner1, conj.sections[0]);
+    for (let i = 0; i < 6; i++) {
+        tbody1 += `<tr><th scope="row">${escapeHtml(cfg.persons[i])}</th>`;
+        for (const tk of conj.sections[0]) tbody1 += renderCellButton(tk, i, false);
+        tbody1 += '</tr>';
+    }
+
+    let tbody2 = `<tr class="conj-section-gap" aria-hidden="true"><td colspan="6"></td></tr>`;
+    tbody2 += renderHeaderRow(conj.corner2, conj.sections[1]);
+    for (let i = 0; i < 6; i++) {
+        tbody2 += `<tr><th scope="row">${escapeHtml(cfg.persons[i])}</th>`;
+        for (const tk of conj.sections[1]) tbody2 += renderCellButton(tk, i, tk === conj.wideTense);
+        tbody2 += '</tr>';
+    }
+
+    // Mobile single-tense selector + 6-row table
+    const tenseOptions = conj.allTenses
+        .map((tk) => `<option value="${tk}"${tk === defaultTense ? ' selected' : ''}>${escapeHtml(cfg.tenseMeta[tk].label)}</option>`)
+        .join('');
+
+    const region = document.createElement('div');
+    region.className = 'conj-region';
+    region.innerHTML = `
+        <table class="conj-table" aria-label="Conjugation of ${escapeHtml(entry.word)}">
+            <colgroup><col><col><col><col><col><col></colgroup>
+            <tbody>${tbody1}</tbody>
+            <tbody>${tbody2}</tbody>
+        </table>
+        <div class="conj-mobile" data-active-tense="${defaultTense}">
+            <div class="conj-mobile-nav">
+                <button type="button" data-mobile-tense-step="-1" aria-label="Previous tense">‹</button>
+                <select class="conj-tense-select" aria-label="Select tense">${tenseOptions}</select>
+                <button type="button" data-mobile-tense-step="1" aria-label="Next tense">›</button>
+            </div>
+            <table class="conj-mobile-table" aria-label="Conjugation of ${escapeHtml(entry.word)}"><tbody></tbody></table>
+        </div>
+        <div class="conj-inspector">
+            <div class="insp-content"></div>
+            <div class="sr-only insp-live" role="status" aria-live="polite"></div>
+        </div>
+    `;
+
+    const inspContent = region.querySelector('.insp-content');
+    const inspLive = region.querySelector('.insp-live');
+    const mobileWrap = region.querySelector('.conj-mobile');
+    const mobileSelect = region.querySelector('.conj-tense-select');
+    const mobileTbody = region.querySelector('.conj-mobile-table tbody');
+
+    let selectedKey = defaultKey;
+
+    const renderInspectorForKey = (key, { announce = false } = {}) => {
+        const m = cellsByKey.get(key);
+        if (!m) return;
+        const formDisplay = m.pronoun ? `${m.pronoun} ${m.form}` : m.form;
+        const tierClass = m.tier === 2 ? ' form--irregular' : m.tier === 1 ? ' form--pattern' : '';
+        const isTts = !m.audioUrl;
+        const playCls = isTts ? 'insp-play insp-play--tts' : 'insp-play';
+        const playLabel = isTts ? `Pronounce ${formDisplay} (synthesized voice)` : `Pronounce ${formDisplay}`;
+        const playInner = isTts ? `${speakerSvg(14)}<span>TTS</span>` : speakerSvg(15);
+        inspContent.innerHTML = `
+            <div class="insp-top">
+                <span class="insp-form${tierClass}" lang="${lang}">${escapeHtml(formDisplay)}</span>
+                ${m.ipa ? `<span class="insp-ipa">${escapeHtml(m.ipa)}</span>` : ''}
+                <span class="insp-sep" aria-hidden="true">·</span>
+                <span class="insp-tense">${escapeHtml(m.tenseLabel)}, ${escapeHtml(m.personLabel)}</span>
+                <button type="button" class="${playCls}" data-insp-play="${escapeHtml(key)}" title="${escapeHtml(playLabel)}" aria-label="${escapeHtml(playLabel)}">${playInner}</button>
+            </div>
+            <div class="insp-rule">${escapeHtml(m.reason)}</div>
+            ${m.extra ? `<div class="insp-extra">${escapeHtml(m.extra)}</div>` : ''}
+        `;
+        if (announce) {
+            inspLive.textContent = `${formDisplay}. ${m.tenseLabel}, ${m.personLabel}. ${m.reason}`;
+        }
+    };
+
+    const renderInspectorForTense = (tk, { announce = false } = {}) => {
+        const info = cfg.tenseMeta[tk];
+        if (!info) return;
+        const sample = [0, 1, 2, 3, 4, 5].map((i) => cellsByKey.get(`${tk}:${i}`)).find(Boolean);
+        const exStr = sample ? `${sample.pronoun ? sample.pronoun + ' ' : ''}${sample.form}` : '';
+        inspContent.innerHTML = `
+            <div class="insp-top">
+                <span class="insp-form">${escapeHtml(info.full)}</span>
+                <span class="insp-sep" aria-hidden="true">·</span>
+                <span class="insp-tense">${escapeHtml(info.cue)}</span>
+            </div>
+            <div class="insp-rule">${escapeHtml(info.usage)}</div>
+            ${exStr ? `<div class="insp-extra" lang="${lang}">Example: ${escapeHtml(exStr)}</div>` : ''}
+        `;
+        if (announce) inspLive.textContent = `${info.full}: ${info.usage}`;
+    };
+
+    const renderMobileTense = (tk) => {
+        mobileWrap.dataset.activeTense = tk;
+        mobileSelect.value = tk;
+        let rows = '';
+        for (let i = 0; i < 6; i++) {
+            const key = `${tk}:${i}`;
+            const m = cellsByKey.get(key);
+            if (!m) {
+                rows += `<tr><th scope="row">${escapeHtml(cfg.persons[i])}</th><td><span class="conj-cell" aria-hidden="true">—</span></td></tr>`;
                 continue;
             }
-            const topRank = wordRank.has(targetList[0]) ? wordRank.get(targetList[0]) : 1e9;
-            candidates.push({
-                word: enWord,
-                type: 'en',
-                lang: 'en',
-                preview: targetList.slice(0, 2),
-                exact: (enWord === q && topRank < 5000) ? 0 : 1,
-                rank: topRank
-            });
+            const tierCls = m.tier === 2 ? ' form--irregular' : m.tier === 1 ? ' form--pattern' : '';
+            const selCls = key === selectedKey ? ' is-selected' : '';
+            rows += `<tr><th scope="row">${escapeHtml(cfg.persons[i])}</th><td><button type="button" class="conj-cell${tierCls}${selCls}" data-conj-key="${key}" lang="${lang}">${escapeHtml(m.form)}<span class="conj-audio-icon" aria-hidden="true">${speakerSvg(14)}</span></button></td></tr>`;
         }
-        idx++;
-        scanned++;
-    }
+        mobileTbody.innerHTML = rows;
+    };
 
-    if (!enFrIndex[q] && candidates.length > 0) {
-        const stemInfo = findEnglishStem(q);
-        if (stemInfo) {
-            const targetList = enFrIndex[stemInfo.stem];
-            if (targetList && targetList.length > 0 && !isVulgarWord(targetList[0])) {
-                candidates.push({
-                    word: stemInfo.stem,
-                    type: 'en',
-                    lang: 'en',
-                    preview: targetList.slice(0, 2),
-                    exact: 0,
-                    rank: bestFrRank(targetList)
-                });
+    const selectCellKey = (key, { announce = true, focusDesktop = false } = {}) => {
+        if (!cellsByKey.has(key)) return;
+        selectedKey = key;
+        region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected').forEach((el) => el.classList.remove('is-selected'));
+        region.querySelectorAll('.conj-table .conj-cell[tabindex="0"]').forEach((el) => { el.tabIndex = -1; });
+        region.querySelectorAll(`.conj-cell[data-conj-key="${CSS.escape(key)}"]`).forEach((el) => {
+            el.classList.add('is-selected');
+            if (el.closest('.conj-table')) {
+                el.tabIndex = 0;
+                if (focusDesktop) el.focus();
+            }
+        });
+        renderInspectorForKey(key, { announce });
+    };
+
+    // Initial state
+    if (defaultKey) renderInspectorForKey(defaultKey, { announce: false });
+    renderMobileTense(defaultTense);
+
+    // Hover previews immediately; pointer exit restores last explicit selection
+    region.addEventListener('mouseover', (e) => {
+        const cell = e.target.closest('.conj-cell[data-conj-key]');
+        if (cell) {
+            renderInspectorForKey(cell.dataset.conjKey, { announce: false });
+            return;
+        }
+        const th = e.target.closest('.conj-th-btn[data-tense-tip]');
+        if (th) renderInspectorForTense(th.dataset.tenseTip, { announce: false });
+    });
+
+    region.addEventListener('mouseleave', () => {
+        if (selectedKey) renderInspectorForKey(selectedKey, { announce: false });
+    });
+
+    region.addEventListener('focusin', (e) => {
+        const cell = e.target.closest('.conj-cell[data-conj-key]');
+        if (cell) renderInspectorForKey(cell.dataset.conjKey, { announce: false });
+        const th = e.target.closest('.conj-th-btn[data-tense-tip]');
+        if (th) renderInspectorForTense(th.dataset.tenseTip, { announce: false });
+    });
+
+    region.addEventListener('click', (e) => {
+        const playBtn = e.target.closest('[data-insp-play]');
+        if (playBtn) {
+            const m = cellsByKey.get(playBtn.dataset.inspPlay);
+            if (m) playAudioUrl(m.audioUrl, { fallbackText: m.speakText, lang, region: preferredRegionByLang[lang], btn: playBtn });
+            return;
+        }
+        const stepBtn = e.target.closest('[data-mobile-tense-step]');
+        if (stepBtn) {
+            const delta = Number(stepBtn.dataset.mobileTenseStep);
+            const idx = conj.allTenses.indexOf(mobileWrap.dataset.activeTense);
+            const nextIdx = (idx + delta + conj.allTenses.length) % conj.allTenses.length;
+            const nextTense = conj.allTenses[nextIdx];
+            renderMobileTense(nextTense);
+            const firstCell = [0, 1, 2, 3, 4, 5].map((i) => `${nextTense}:${i}`).find((k) => cellsByKey.has(k));
+            if (firstCell) selectCellKey(firstCell, { announce: true });
+            return;
+        }
+        const th = e.target.closest('.conj-th-btn[data-tense-tip]');
+        if (th) {
+            region.querySelectorAll('.conj-th-btn.is-selected').forEach((b) => b.classList.remove('is-selected'));
+            th.classList.add('is-selected');
+            renderInspectorForTense(th.dataset.tenseTip, { announce: true });
+            return;
+        }
+        const cell = e.target.closest('.conj-cell[data-conj-key]');
+        if (cell) {
+            const key = cell.dataset.conjKey;
+            selectCellKey(key, { announce: true });
+        }
+    });
+
+    mobileSelect.addEventListener('change', () => {
+        const nextTense = mobileSelect.value;
+        renderMobileTense(nextTense);
+        const firstCell = [0, 1, 2, 3, 4, 5].map((i) => `${nextTense}:${i}`).find((k) => cellsByKey.has(k));
+        if (firstCell) selectCellKey(firstCell, { announce: true });
+    });
+
+    // Roving arrow-key navigation across desktop table cells (1 tab stop for entire grid!)
+    region.querySelector('.conj-table').addEventListener('keydown', (e) => {
+        const cell = e.target.closest('.conj-cell[data-conj-key]');
+        if (!cell) return;
+        const rows = Array.from(region.querySelectorAll('.conj-table tr')).filter((tr) => tr.querySelector('.conj-cell[data-conj-key]'));
+        const curTr = cell.closest('tr');
+        const rIdx = rows.indexOf(curTr);
+        const rowCells = Array.from(curTr.querySelectorAll('.conj-cell[data-conj-key]'));
+        const cIdx = rowCells.indexOf(cell);
+        let nextEl = null;
+
+        if (e.key === 'ArrowRight') nextEl = rowCells[cIdx + 1];
+        else if (e.key === 'ArrowLeft') nextEl = rowCells[cIdx - 1];
+        else if (e.key === 'ArrowDown' && rIdx + 1 < rows.length) {
+            const targetRow = Array.from(rows[rIdx + 1].querySelectorAll('.conj-cell[data-conj-key]'));
+            nextEl = targetRow[Math.min(cIdx, targetRow.length - 1)];
+        } else if (e.key === 'ArrowUp' && rIdx > 0) {
+            const targetRow = Array.from(rows[rIdx - 1].querySelectorAll('.conj-cell[data-conj-key]'));
+            nextEl = targetRow[Math.min(cIdx, targetRow.length - 1)];
+        } else if (e.key === 'Home') nextEl = rowCells[0];
+        else if (e.key === 'End') nextEl = rowCells[rowCells.length - 1];
+        else return;
+
+        if (nextEl) {
+            e.preventDefault();
+            selectCellKey(nextEl.dataset.conjKey, { announce: false, focusDesktop: true });
+        }
+    });
+
+    return region;
+}
+
+// --- Editorial Entry Rendering ("Meaning First, One Screen") ---
+
+function renderClickableExample(text, slot) {
+    const tokenRe = /[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*/gu;
+    const wordsObj = slot.dict?.words || {};
+    const formsObj = slot.formIndex || {};
+    const cfg = getCfg(slot.code);
+
+    const isKnown = (tok) => {
+        const low = tok.toLowerCase();
+        return Boolean(wordsObj[low] || formsObj[low] || cfg.grammarGloss[low]);
+    };
+
+    const wrap = (tok) => {
+        if (slot.code === 'fr') {
+            const el = tok.match(FR_ELISION_RE);
+            if (el) {
+                const pre = tok.slice(0, el[1].length + 1);
+                const rest = el[2];
+                const restHtml = isKnown(rest)
+                    ? `<button type="button" class="ex-word" data-action="lookup-target" data-word="${escapeHtml(rest)}">${escapeHtml(rest)}</button>`
+                    : escapeHtml(rest);
+                return `${escapeHtml(pre)}${restHtml}`;
+            }
+        }
+        // P1 fix: ONLY words actually in the dictionary become interactive buttons!
+        if (isKnown(tok)) {
+            return `<button type="button" class="ex-word" data-action="lookup-target" data-word="${escapeHtml(tok)}">${escapeHtml(tok)}</button>`;
+        }
+        return escapeHtml(tok);
+    };
+
+    let out = '';
+    let last = 0;
+    let m;
+    while ((m = tokenRe.exec(text)) !== null) {
+        if (m.index > last) out += escapeHtml(text.slice(last, m.index));
+        out += wrap(m[0]);
+        last = tokenRe.lastIndex;
+    }
+    if (last < text.length) out += escapeHtml(text.slice(last));
+    return out;
+}
+
+function getInflectionItems(entry, slot) {
+    if (entry.pos === 'verb' || !entry.forms?.length) return [];
+    const seen = new Set([entry.word.toLowerCase()]);
+    const items = [];
+    for (const f of entry.forms) {
+        if (!f.form || f.form === '-' || seen.has(f.form.toLowerCase())) continue;
+        const tags = f.tags || [];
+        if (tags.includes('canonical') || tags.includes('table-tags') || tags.includes('inflection-template')) continue;
+        seen.add(f.form.toLowerCase());
+        const parts = [];
+        if (tags.includes('f')) parts.push('f.');
+        else if (tags.includes('m')) parts.push('m.');
+        if (tags.includes('plural')) parts.push('pl.');
+        else if (tags.includes('singular') && parts.length) parts.push('sg.');
+        const label = parts.join(' ');
+        const audioUrl = slot.formAudio[`${entry.word}|${entry.pos}|${f.form}`] || null;
+        items.push({ form: f.form, label, audioUrl });
+        if (items.length >= 6) break;
+    }
+    return items;
+}
+
+function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = false, maxSenses = null }) {
+    const id = 'e-' + (++entryCounter);
+    renderedEntries.set(id, { entry, lang, slot, matchedForm });
+
+    const saved = isWordSaved(entry.word, lang);
+    const posStr = formatPosMeta(entry);
+    const rankStr = formatFreqLabel(entry.rank);
+    const audioOpts = getEntryAudioOptions(entry, lang);
+    const prefAudio = getPreferredAudio(entry, lang);
+
+    // One quiet metadata line: /kœʁ/ · n.m. · [speaker ▾] · Top 500
+    const metaParts = [];
+    if (entry.ipa) metaParts.push(`<span class="meta-ipa">${escapeHtml(entry.ipa)}</span>`);
+    if (posStr) metaParts.push(`<span>${escapeHtml(posStr)}</span>`);
+
+    const audioLabel = prefAudio
+        ? `Pronounce ${entry.word} (${prefAudio.name})`
+        : `Pronounce ${entry.word} (synthesized voice)`;
+    const ttsTag = prefAudio ? '' : `<span class="audio-tts-tag" aria-hidden="true">TTS</span>`;
+    let audioHtml = `<span class="audio-group"><button type="button" class="audio-play-btn" data-action="play-entry" data-entry-id="${id}" title="${escapeHtml(audioLabel)}" aria-label="${escapeHtml(audioLabel)}">${speakerSvg(16)}${ttsTag}</button>`;
+    if (audioOpts.length > 1) {
+        audioHtml += `<button type="button" class="audio-chevron-btn" data-action="open-audio-menu" data-entry-id="${id}" aria-haspopup="menu" aria-expanded="false" aria-label="Choose pronunciation region (${escapeHtml(prefAudio.code)})"><span aria-hidden="true">▾</span></button>`;
+    }
+    audioHtml += '</span>';
+    metaParts.push(audioHtml);
+    if (rankStr) metaParts.push(`<span>${escapeHtml(rankStr)}</span>`);
+
+    // Numbered senses (meaning first! Deduplicate grammar tags shared by every shown sense)
+    const allSenses = entry.senses || [];
+    const effectiveMax = maxSenses || (openConj ? 2 : 6);
+    const maxExPerSense = openConj ? 1 : 2;
+    const shownSlice = allSenses.slice(0, effectiveMax);
+    const sharedTags = new Set();
+    if (shownSlice.length >= 2) {
+        for (const t of (shownSlice[0].tags || [])) {
+            if ((t === 'transitive' || t === 'intransitive' || t === 'reflexive') &&
+                shownSlice.every((s) => (s.tags || []).includes(t))) {
+                sharedTags.add(t);
             }
         }
     }
-
-    candidates.sort((a, b) => {
-        if (a.exact !== b.exact) return a.exact - b.exact;
-        if (a.rank !== b.rank) return a.rank - b.rank;
-        if (a.word.length !== b.word.length) return a.word.length - b.word.length;
-        return a.word < b.word ? -1 : 1;
-    });
-
-    return candidates.slice(0, limit);
-}
-
-function getAutoSuggestions(query) {
-    if (getLangCfg().diacriticRe.test(query) || /\s/.test(query)) {
-        return getTargetSuggestions(query, 8);
+    if (sharedTags.size) {
+        metaParts.splice(entry.ipa ? 2 : 1, 0, `<span>${escapeHtml(Array.from(sharedTags).join(', '))}</span>`);
     }
-    const target = getTargetSuggestions(query, 6);
-    const en = getEnSuggestions(query, 6).filter(item => {
-        if (target.some(t => t.word === item.word && t.rank < 2000)) return false;
-        if (item.preview[0] && normalize(item.preview[0]) === normalize(item.word) && target.some(t => t.word === item.word)) return false;
-        return true;
-    });
-    const combined = [...target, ...en];
-    combined.sort((a, b) => {
-        if (a.exact !== b.exact) return a.exact - b.exact;
-        if (a.rank !== b.rank) return a.rank - b.rank;
-        return a.word.length - b.word.length;
-    });
-    return combined.slice(0, 8);
+    const renderSenseLi = (s, idx) => {
+        const tags = (s.tags || []).filter((t) => t && !sharedTags.has(t));
+        const tagPrefix = tags.length ? `<span class="sense-tag">(${escapeHtml(tags.join(', '))})</span> ` : '';
+        const examples = s.examples || [];
+        const translated = examples.filter((ex) => ex.en);
+        const untranslated = examples.filter((ex) => !ex.en);
+
+        let exHtml = '';
+        for (const ex of translated.slice(0, maxExPerSense)) {
+            exHtml += `<p class="sense-example" lang="${lang}">${renderClickableExample(ex.text, slot)}</p>`;
+            exHtml += `<p class="sense-translation">${escapeHtml(ex.en)}</p>`;
+        }
+        if (untranslated.length && !openConj) {
+            const exId = `${id}-uex-${idx}`;
+            exHtml += `<button type="button" class="more-examples-btn" data-action="toggle-untranslated" data-target="${exId}" aria-expanded="false">Show untranslated example</button>`;
+            exHtml += `<div id="${exId}" hidden>`;
+            for (const ex of untranslated.slice(0, 2)) {
+                exHtml += `<p class="sense-example" lang="${lang}">${renderClickableExample(ex.text, slot)}</p>`;
+            }
+            exHtml += '</div>';
+        }
+
+        return `<li class="sense-item"><span class="sense-num" aria-hidden="true">${idx + 1}</span><p class="sense-gloss">${tagPrefix}${escapeHtml(s.gloss)}</p>${exHtml}</li>`;
+    };
+
+    let sensesHtml = '<ol class="sense-list">' + allSenses.slice(0, effectiveMax).map((s, idx) => renderSenseLi(s, idx)).join('') + '</ol>';
+    if (allSenses.length > effectiveMax) {
+        const moreId = `${id}-more-senses`;
+        const extraLis = allSenses.slice(effectiveMax).map((s, j) => renderSenseLi(s, effectiveMax + j)).join('');
+        sensesHtml += `<ol class="sense-list" id="${moreId}" hidden>${extraLis}</ol>`;
+        sensesHtml += `<p style="margin-top:10px"><button type="button" class="link-btn" data-action="expand-senses" data-target="${moreId}" data-count="${allSenses.length}" aria-expanded="false">Show all ${allSenses.length} senses</button></p>`;
+    }
+
+    // Disclosures BELOW senses (Conjugation, Inflections, Expressions, Synonyms, Related)
+    let discHtml = '';
+    const hasConj = entry.pos === 'verb' && entry.forms?.length > 4;
+    if (hasConj) {
+        const irrCount = entry.irr ? Object.keys(entry.irr).length : 0;
+        const preview = irrCount > 0 ? 'Patterns & irregulars' : 'Regular';
+        discHtml += `
+            <div class="disclosure-item${openConj ? ' is-open' : ''}" data-disclosure="conj" data-entry-id="${id}">
+                <button type="button" class="disclosure-trigger" data-action="toggle-disclosure" aria-expanded="${openConj ? 'true' : 'false'}">
+                    ${chevronSvg()}<span>Conjugation</span><span class="disclosure-preview">${escapeHtml(preview)}</span>
+                </button>
+                <div class="disclosure-panel"><div class="disclosure-inner" data-conj-mount="${id}"></div></div>
+            </div>`;
+    }
+
+    const inflItems = getInflectionItems(entry, slot);
+    if (inflItems.length) {
+        const preview = inflItems.slice(0, 3).map((x) => x.form).join(', ');
+        const body = `<ul class="infl-list">${inflItems
+            .map((x) => `<li><button type="button" class="infl-btn" data-action="play-infl" data-word="${escapeHtml(x.form)}" data-url="${escapeHtml(x.audioUrl || '')}" data-lang="${lang}" lang="${lang}">${x.label ? `<span class="sense-tag">${escapeHtml(x.label)}</span> ` : ''}${escapeHtml(x.form)}</button></li>`)
+            .join('')}</ul>`;
+        discHtml += `
+            <div class="disclosure-item">
+                <button type="button" class="disclosure-trigger" data-action="toggle-disclosure" aria-expanded="false">
+                    ${chevronSvg()}<span>Inflections</span><span class="disclosure-preview" lang="${lang}">${escapeHtml(preview)}</span>
+                </button>
+                <div class="disclosure-panel"><div class="disclosure-inner">${body}</div></div>
+            </div>`;
+    }
+
+    const linkGroups = [
+        { key: 'der', title: 'Expressions' },
+        { key: 'syn', title: 'Synonyms' },
+        { key: 'rel', title: 'Related words' },
+    ];
+    for (const grp of linkGroups) {
+        const arr = (entry[grp.key] || []).filter((w) => typeof w === 'string' && w.trim());
+        if (!arr.length) continue;
+        const btns = arr.slice(0, 16)
+            .map((w) => `<button type="button" data-action="lookup-target" data-word="${escapeHtml(w)}" lang="${lang}">${escapeHtml(w)}</button>`)
+            .join('');
+        discHtml += `
+            <div class="disclosure-item">
+                <button type="button" class="disclosure-trigger" data-action="toggle-disclosure" aria-expanded="false">
+                    ${chevronSvg()}<span>${grp.title}</span><span class="disclosure-preview">${arr.length}</span>
+                </button>
+                <div class="disclosure-panel"><div class="disclosure-inner"><div class="inline-links">${btns}</div></div></div>
+            </div>`;
+    }
+
+    let etymHtml = '';
+    if (entry.etymology) {
+        const full = entry.etymology.trim();
+        if (full.length > 220) {
+            const cut = full.lastIndexOf(' ', 200);
+            const shortText = full.slice(0, cut > 120 ? cut : 200) + '…';
+            const etymId = `${id}-etym`;
+            etymHtml = `<div class="etymology"><p id="${etymId}-short">${escapeHtml(shortText)} <button type="button" class="etymology-toggle" data-action="toggle-etym" data-target="${etymId}" aria-expanded="false">More</button></p><p id="${etymId}-full" hidden>${escapeHtml(full)} <button type="button" class="etymology-toggle" data-action="toggle-etym" data-target="${etymId}" aria-expanded="true">Less</button></p></div>`;
+        } else {
+            etymHtml = `<div class="etymology"><p>${escapeHtml(full)}</p></div>`;
+        }
+    }
+
+    return `
+        <article class="entry" data-entry-id="${id}">
+            <div class="entry-head">
+                <h2 class="headword" lang="${lang}">${escapeHtml(entry.word)}</h2>
+                <button type="button" class="star-btn" data-action="toggle-star" data-entry-id="${id}" data-word="${escapeHtml(entry.word)}" data-lang="${lang}" aria-pressed="${saved ? 'true' : 'false'}" aria-label="${escapeHtml(saved ? `Remove ${entry.word} from saved` : `Save ${entry.word}`)}">${starSvg(saved)}</button>
+            </div>
+            <div class="meta-line">${metaParts.join('<span aria-hidden="true">·</span>')}</div>
+            ${sensesHtml}
+            ${discHtml ? `<div class="disclosures">${discHtml}</div>` : ''}
+            ${etymHtml}
+        </article>`;
 }
 
-function getSuggestions(query) {
-    if (!query || !isReady) return [];
-    if (langMode === 'target') return getTargetSuggestions(query);
-    if (langMode === 'en') return getEnSuggestions(query);
-    return getAutoSuggestions(query);
+function hydrateAutoOpenConjugations(containerEl) {
+    containerEl.querySelectorAll('.disclosure-item.is-open[data-disclosure="conj"]').forEach((item) => {
+        mountConjugationForItem(item);
+    });
 }
 
-function showSuggestions(matches) {
-    currentSuggestions = matches;
-    selectedIdx = -1;
-    if (matches.length === 0) {
-        hideSuggestions();
+function mountConjugationForItem(item) {
+    const id = item.dataset.entryId;
+    const mount = item.querySelector(`[data-conj-mount="${CSS.escape(id)}"]`);
+    if (!mount || mount.childElementCount > 0) return;
+    const meta = renderedEntries.get(id);
+    if (!meta) return;
+    mount.appendChild(buildConjugationPlate(meta.entry, {
+        lang: meta.lang,
+        slot: meta.slot,
+        matchedForm: meta.matchedForm,
+    }));
+}
+
+// --- De-Boxed Interlinear Sentence Breakdown ---
+
+function tokenizeSentenceWithPunct(sentence) {
+    // Bind trailing punctuation to the preceding word so natural reading & copy order is preserved.
+    const re = /([^\s\p{L}\p{M}]*)([\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*)([^\s\p{L}\p{M}]*)/gu;
+    const tokens = [];
+    let m;
+    while ((m = re.exec(sentence)) !== null) {
+        const [, lead, word, trail] = m;
+        tokens.push({ display: `${lead}${word}${trail}`, word, lead, trail });
+    }
+    return tokens;
+}
+
+const DETERMINER_PREV = new Set([
+    'le', 'la', 'les', 'un', 'une', 'des', 'du', 'au', 'aux', 'mon', 'ma', 'mes', 'ton', 'ta', 'tes', 'son', 'sa', 'ses', 'ce', 'cet', 'cette', 'ces',
+    'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'del', 'al', 'mi', 'mis', 'tu', 'tus', 'su', 'sus', 'este', 'esta', 'ese', 'esa',
+]);
+
+function analyzeSentenceToken(slot, tok, prevWord = '') {
+    const cfg = getCfg(slot.code);
+    const low = tok.word.toLowerCase();
+    const gram = cfg.grammarGloss[low];
+    if (gram) {
+        return {
+            display: tok.display,
+            word: tok.word,
+            lemmas: gram.lemmas || [gram.lemma],
+            gloss: gram.gloss,
+            known: true,
+        };
+    }
+
+    // French elision: l'homme -> l' + homme
+    if (slot.code === 'fr') {
+        const el = tok.word.match(FR_ELISION_RE);
+        if (el) {
+            const rest = el[2];
+            const inner = analyzeSentenceToken(slot, { display: rest, word: rest }, el[1]);
+            const preGloss = cfg.grammarGloss[(el[1] + "'").toLowerCase()]?.gloss || '';
+            return {
+                display: tok.display,
+                word: rest,
+                lemmas: inner.lemmas,
+                gloss: [preGloss, inner.gloss].filter(Boolean).join(' ') || inner.gloss,
+                known: inner.known,
+            };
+        }
+    }
+
+    const direct = findWordsInSlot(slot, low);
+    const forms = findFormsInSlot(slot, low);
+    const lemmas = [];
+    const seen = new Set();
+
+    // Rank common verb lemma ahead of obscure homograph noun (3x threshold),
+    // unless preceded by an article/determiner ("la casa" -> house, never "marries"!).
+    const exactFormRanks = forms.exactLemmas
+        .map((lem) => ({ lem, rank: slot.wordRank.get(lem) ?? Infinity }))
+        .sort((a, b) => a.rank - b.rank);
+    const exactDirectRank = direct.length ? Math.min(...direct.map((d) => getEntryRank(d.entry, slot, d.key))) : Infinity;
+    const afterDet = DETERMINER_PREV.has(prevWord.toLowerCase());
+    const hasDirectNoun = direct.some((d) => d.entry.pos === 'noun' || d.entry.pos === 'adj');
+
+    const pushLem = (l) => { if (l && !seen.has(l)) { seen.add(l); lemmas.push(l); } };
+    if (!afterDet && exactFormRanks.length && exactFormRanks[0].rank * 3 < exactDirectRank) {
+        for (const f of exactFormRanks.slice(0, 2)) pushLem(f.lem);
+        for (const d of direct.slice(0, 1)) pushLem(d.key);
+    } else if (afterDet && hasDirectNoun) {
+        for (const d of direct.slice(0, 2)) pushLem(d.key);
+        for (const f of exactFormRanks.slice(0, 1)) pushLem(f.lem);
+    } else {
+        for (const d of direct.slice(0, 2)) pushLem(d.key);
+        for (const f of exactFormRanks.slice(0, 2)) pushLem(f.lem);
+    }
+    for (const lem of forms.altLemmas.slice(0, 2)) pushLem(lem);
+
+    if (!lemmas.length) {
+        return { display: tok.display, word: tok.word, lemmas: [], gloss: '—', known: false };
+    }
+    const primaryEntry = slot.dict?.words?.[lemmas[0]]?.[0];
+    const gloss = shortenGloss(primaryEntry?.senses?.[0]?.gloss || '—', 24);
+    return { display: tok.display, word: tok.word, lemmas, gloss, known: true };
+}
+
+function renderSentenceBreakdown(slot, sentence, { pushHistory = false } = {}) {
+    stopAllAudio();
+    closeAudioPopover();
+    hideSuggestions();
+    renderedEntries.clear();
+    searchContainer.classList.add('has-results');
+    updateUrl(sentence, langMode, pushHistory);
+    if (pushHistory) recordRecentSearch(sentence, langMode, slot.code);
+
+    const tokens = tokenizeSentenceWithPunct(sentence);
+    const analyzed = tokens.map((t, i) => analyzeSentenceToken(slot, t, i > 0 ? tokens[i - 1].word : ''));
+    const unknownCount = analyzed.filter((a) => !a.known).length;
+
+    // Auto-select first meaningful content word (verb/noun/adj) or first known word
+    let initialIdx = analyzed.findIndex((a) => {
+        if (!a.known || !a.lemmas.length) return false;
+        const pos = slot.dict?.words?.[a.lemmas[0]]?.[0]?.pos;
+        return pos === 'verb' || pos === 'noun' || pos === 'adj';
+    });
+    if (initialIdx < 0) initialIdx = analyzed.findIndex((a) => a.known);
+
+    const flowHtml = analyzed
+        .map((a, i) => {
+            const active = i === initialIdx;
+            const unkCls = a.known ? '' : ' sentence-unknown';
+            const tok = tokens[i];
+            const leadSpan = tok.lead ? `<span class="gloss-punct">${escapeHtml(tok.lead)}</span>` : '';
+            const trailSpan = tok.trail ? `<span class="gloss-punct">${escapeHtml(tok.trail)}</span>` : '';
+            return `<span class="gloss-pair${active ? ' is-active' : ''}${unkCls}" data-gloss-idx="${i}"><span class="gloss-source">${leadSpan}<button type="button" class="gloss-word" data-action="select-gloss" data-gloss-idx="${i}" ${a.known ? '' : 'disabled'} ${active ? 'aria-current="true"' : ''}>${escapeHtml(tok.word)}</button>${trailSpan}</span><span class="gloss-def">${escapeHtml(a.gloss)}</span></span>`;
+        })
+        .join(' ');
+
+    const unknownNote = unknownCount > 0
+        ? `<p class="alt-banner">${unknownCount} unrecognized ${unknownCount === 1 ? 'word' : 'words'}</p>`
+        : '';
+
+    resultEl.innerHTML = `<section class="sentence-block" aria-label="Sentence breakdown">${unknownNote}<div class="sentence-flow" lang="${slot.code}">${flowHtml}</div><div class="sentence-detail" id="sentenceDetail"></div></section>`;
+
+    const detailEl = document.getElementById('sentenceDetail');
+    const showTokenDetail = (idx, lemmaPick = 0) => {
+        const a = analyzed[idx];
+        if (!a || !a.known) {
+            detailEl.innerHTML = '';
+            return;
+        }
+        resultEl.querySelectorAll('.gloss-pair').forEach((pair, pi) => {
+            const isAct = pi === idx;
+            pair.classList.toggle('is-active', isAct);
+            const btn = pair.querySelector('.gloss-word');
+            if (btn) {
+                if (isAct) btn.setAttribute('aria-current', 'true');
+                else btn.removeAttribute('aria-current');
+            }
+        });
+
+        renderedEntries.clear();
+        const lemmas = a.lemmas.slice(0, 3).filter((l) => slot.dict?.words?.[l]?.length);
+        const chosenIdx = Math.min(lemmaPick, Math.max(0, lemmas.length - 1));
+        const lemmaTabs = lemmas.length > 1
+            ? `<div class="sentence-lemma-bar" role="group" aria-label="Possible lemmas"><span>From:</span>${lemmas
+                .map((lem, li) => `<button type="button" class="sentence-lemma-tab${li === chosenIdx ? ' is-active' : ''}" data-action="pick-sentence-lemma" data-gloss-idx="${idx}" data-lemma-idx="${li}" lang="${slot.code}">${escapeHtml(lem)}</button>`)
+                .join('')}</div>`
+            : '';
+
+        const lem = lemmas[chosenIdx];
+        const entries = lem ? (slot.dict?.words?.[lem] || []).slice(0, 2) : [];
+        const cards = entries.map((e) =>
+            renderEntryHtml(e, { lang: slot.code, slot, matchedForm: a.word, openConj: false, maxSenses: 3 })
+        );
+        detailEl.innerHTML = lemmaTabs + cards.join('');
+    };
+
+    if (initialIdx >= 0) showTokenDetail(initialIdx);
+    resultEl._sentenceSelect = showTokenDetail;
+    lastQueryState = { query: sentence, mode: 'sentence', isSentence: true, hadResults: true };
+    setStatus('');
+    announceSr(`Sentence breakdown, ${analyzed.length} words`);
+}
+
+// --- Core Search Execution ---
+
+function renderBannerHtml(altBanner) {
+    if (!altBanner) return '';
+    return `<div class="alt-banner">${escapeHtml(altBanner.label)} · <button type="button" class="inline-action-btn" data-action="switch-search-mode" data-mode="${escapeHtml(altBanner.targetMode)}">${escapeHtml(altBanner.actionLabel)}</button></div>`;
+}
+
+function buildInflectionSummary(slot, query, lemmaEntry) {
+    const forms = lemmaEntry.forms || [];
+    const low = query.toLowerCase();
+    const hit = forms.find((f) => f.form?.toLowerCase() === low) || forms.find((f) => normalize(f.form) === normalize(low));
+    const tags = hit?.tags || [];
+    const cfg = getCfg(slot.code);
+    let tense = '';
+    if (tags.includes('subjunctive') && tags.includes('imperfect')) tense = cfg.tenseMeta.simp?.label || 'Imperfect subjunctive';
+    else if (tags.includes('subjunctive')) tense = cfg.tenseMeta.subj?.label || 'Subjunctive';
+    else if (tags.includes('conditional')) tense = cfg.tenseMeta.cond?.label || 'Conditional';
+    else if (tags.includes('future')) tense = cfg.tenseMeta.fut?.label || 'Future';
+    else if (tags.includes('imperfect')) tense = cfg.tenseMeta.imp?.label || 'Imperfect';
+    else if (tags.includes('preterite')) tense = cfg.tenseMeta.pret?.label || 'Preterite';
+    else if (tags.includes('historic')) tense = cfg.tenseMeta.psim?.label || 'Passé simple';
+    else if (tags.includes('imperative')) tense = cfg.tenseMeta.imper?.label || 'Imperative';
+    else if (tags.includes('present')) tense = cfg.tenseMeta.pres?.label || 'Present';
+    else if (tags.includes('participle') && tags.includes('past')) tense = 'Past participle';
+    else if (tags.includes('gerund') || (tags.includes('participle') && tags.includes('present'))) tense = 'Gerund / participle';
+
+    let person = '';
+    if (tags.includes('first-person')) person = tags.includes('plural') ? cfg.personLabels[3] : cfg.personLabels[0];
+    else if (tags.includes('second-person')) person = tags.includes('plural') ? cfg.personLabels[4] : cfg.personLabels[1];
+    else if (tags.includes('third-person')) person = tags.includes('plural') ? cfg.personLabels[5] : cfg.personLabels[2];
+
+    const detail = [tense, person].filter(Boolean).join(', ');
+    return `${query} → ${lemmaEntry.word}${detail ? ` · ${detail}` : ''}`;
+}
+
+function doTargetSearch(slot, query, { pushHistory = false, altBanner = null } = {}) {
+    stopAllAudio();
+    closeAudioPopover();
+    renderedEntries.clear();
+    searchContainer.classList.add('has-results');
+    updateUrl(query, langMode, pushHistory);
+    if (pushHistory) recordRecentSearch(query, langMode, slot.code);
+
+    const low = query.toLowerCase();
+    const directHits = findWordsInSlot(slot, low);
+    const { exactLemmas, altLemmas } = findFormsInSlot(slot, low);
+
+    const seenEntries = new Set();
+    const candidates = [];
+
+    const addCandidate = (entry, { key, isForm, exact, lemmaSource }) => {
+        if (!entry || seenEntries.has(entry)) return;
+        seenEntries.add(entry);
+        const rank = getEntryRank(entry, slot, key);
+        candidates.push({ entry, key, isForm, exact, lemmaSource, rank });
+    };
+
+    for (const hit of directHits) {
+        addCandidate(hit.entry, { key: hit.key, isForm: false, exact: hit.exact, lemmaSource: null });
+    }
+    const addLemmaEntries = (lem, exact) => {
+        const list = slot.dict?.words?.[lem] || [];
+        const normQ = normalize(low);
+        const matching = list.filter((e) =>
+            e.forms?.some((f) => f.form && (exact ? f.form.toLowerCase() === low : normalize(f.form) === normQ))
+        );
+        const chosen = matching.length ? matching : list.filter((e) => e.pos === 'verb');
+        for (const e of (chosen.length ? chosen : list.slice(0, 1))) {
+            addCandidate(e, { key: lem, isForm: true, exact, lemmaSource: lem });
+        }
+    };
+
+    for (const lem of exactLemmas) addLemmaEntries(lem, true);
+    for (const lem of altLemmas) addLemmaEntries(lem, false);
+
+    // P0 fix: Rank common verb lemma ahead of obscure homograph noun (pienso -> pensar, vino -> venir, suis -> être).
+    candidates.sort((a, b) => {
+        // 1. Exact matches (direct or exact inflected form) before accent-altered matches
+        if (a.exact !== b.exact) return a.exact ? -1 : 1;
+        // 2. Non-proper nouns before proper nouns
+        const aName = a.entry.pos === 'name';
+        const bName = b.entry.pos === 'name';
+        if (aName !== bName) return aName ? 1 : -1;
+        // 3. When comparing a direct headword vs an inflected verb lemma, let explicit lemma frequency decide!
+        if (a.isForm !== b.isForm) {
+            const verbSide = a.isForm ? a : b;
+            const directSide = a.isForm ? b : a;
+            // If the inflected verb lemma is significantly more common than the homograph headword, verb wins.
+            if (verbSide.entry.pos === 'verb' && verbSide.rank * 3 < directSide.rank) {
+                return a.isForm ? -1 : 1;
+            }
+            // Otherwise exact direct headword stays first (e.g., "parle" / "livre" noun vs verb "livrer").
+            return a.isForm ? 1 : -1;
+        }
+        return a.rank - b.rank;
+    });
+
+    if (!candidates.length) {
+        lastQueryState = { query, mode: 'target', isSentence: false, hadResults: false };
+        if (slot.stage === 'loading2') {
+            resultEl.innerHTML = `<p class="alt-banner">Searching full ${escapeHtml(getCfg(slot.code).name)} dictionary…</p>`;
+        } else {
+            resultEl.innerHTML = `${renderBannerHtml(altBanner)}<p class="alt-banner">No ${escapeHtml(getCfg(slot.code).name)} entry found for “${escapeHtml(query)}”.</p>`;
+            setStatus(`No results for ${query}`);
+        }
         return;
     }
-    const showLangBadge = langMode === 'auto';
-    suggestions.innerHTML = matches.map((item, i) => {
-        let label = '';
-        if (item.type === 'target') {
-            const entries = dict.words[item.word];
-            label = `<span class="pos">${escapeHtml(entries?.[0]?.pos || '')}</span>`;
-        } else if (item.type === 'form') {
-            label = `<span class="pos">→ ${escapeHtml(item.lemmas.join(', '))}</span>`;
-        } else if (item.type === 'en') {
-            label = `<span class="pos">→ ${escapeHtml(item.preview.join(', '))}</span>`;
-        }
-        const badgeCls = item.lang === 'en' ? 'en' : item.lang === 'es' ? 'es' : 'fr';
-        const badgeText = item.lang.toUpperCase();
-        const badge = showLangBadge ? `<span class="sugg-lang ${badgeCls}">${badgeText}</span>` : '';
-        return `<div class="suggestion" role="option" aria-selected="false" data-index="${i}" data-word="${escapeHtml(item.word)}" data-lang="${item.lang}"><span class="suggestion-word">${escapeHtml(item.word)}</span>${label}${badge}</div>`;
-    }).join('');
-    suggestions.classList.add('visible');
-    search.classList.add('has-suggestions');
-    search.setAttribute('aria-expanded', 'true');
+
+    const top = candidates[0];
+    const isInflectedLead = top.isForm && top.entry.pos === 'verb';
+    const lemmaBanner = isInflectedLead
+        ? `<div class="lemma-banner">${escapeHtml(buildInflectionSummary(slot, query, top.entry))}</div>`
+        : '';
+
+    const html =
+        renderBannerHtml(altBanner) +
+        lemmaBanner +
+        candidates
+            .slice(0, 6)
+            .map((c, idx) =>
+                renderEntryHtml(c.entry, {
+                    lang: slot.code,
+                    slot,
+                    matchedForm: c.isForm ? query : null,
+                    openConj: idx === 0 && isInflectedLead,
+                })
+            )
+            .join('');
+
+    resultEl.innerHTML = html;
+    hydrateAutoOpenConjugations(resultEl);
+    lastQueryState = { query, mode: 'target', isSentence: false, hadResults: true };
+    setStatus('');
+    announceSr(`${candidates.length} ${candidates.length === 1 ? 'entry' : 'entries'} for ${query}`);
 }
 
-function updateSelectedSuggestion() {
-    const items = suggestions.querySelectorAll('.suggestion');
-    items.forEach((el, i) => {
-        const isSelected = i === selectedIdx;
-        el.classList.toggle('selected', isSelected);
-        el.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-        if (isSelected) el.scrollIntoView({ block: 'nearest' });
-    });
-}
+function doEnSearch(slot, query, { pushHistory = false, altBanner = null } = {}) {
+    stopAllAudio();
+    closeAudioPopover();
+    renderedEntries.clear();
+    searchContainer.classList.add('has-results');
+    updateUrl(query, langMode, pushHistory);
+    if (pushHistory) recordRecentSearch(query, langMode, slot.code);
 
-function hideSuggestions() {
-    suggestions.classList.remove('visible');
-    search.classList.remove('has-suggestions');
-    search.setAttribute('aria-expanded', 'false');
-    selectedIdx = -1;
-    currentSuggestions = [];
-}
-
-function selectSuggestionItem(word, itemLang) {
-    search.value = word;
-    syncClearButton();
-    hideSuggestions();
-    if (langMode === 'en' || (langMode === 'auto' && itemLang === 'en')) {
-        doEnSearch(word, { pushHistory: true });
-    } else {
-        doSearch(word, { pushHistory: true });
+    const resolved = resolveEnglishQuery(slot, query);
+    if (!resolved || !resolved.words.length) {
+        lastQueryState = { query, mode: 'en', isSentence: false, hadResults: false };
+        resultEl.innerHTML = `${renderBannerHtml(altBanner)}<p class="alt-banner">No ${escapeHtml(getCfg(slot.code).name)} translation found for “${escapeHtml(query)}”.</p>`;
+        setStatus(`No translations for ${query}`);
+        return;
     }
+
+    const entries = [];
+    for (const w of resolved.words.slice(0, 8)) {
+        const list = slot.dict?.words?.[w];
+        if (list?.length) entries.push(list[0]);
+        if (entries.length >= 6) break;
+    }
+
+    if (!entries.length) {
+        lastQueryState = { query, mode: 'en', isSentence: false, hadResults: false };
+        if (slot.stage === 'loading2') {
+            resultEl.innerHTML = `<p class="alt-banner">Searching full ${escapeHtml(getCfg(slot.code).name)} dictionary…</p>`;
+        } else {
+            resultEl.innerHTML = `<p class="alt-banner">No loaded entry for “${escapeHtml(query)}”.</p>`;
+        }
+        return;
+    }
+
+    const stemNote = resolved.stemmedFrom
+        ? `<div class="lemma-banner">${escapeHtml(resolved.stemmedFrom)} → ${escapeHtml(resolved.canonical)}</div>`
+        : '';
+
+    resultEl.innerHTML =
+        renderBannerHtml(altBanner) +
+        stemNote +
+        entries.map((e) => renderEntryHtml(e, { lang: slot.code, slot })).join('');
+    lastQueryState = { query, mode: 'en', isSentence: false, hadResults: true };
+    setStatus('');
+    announceSr(`${entries.length} ${entries.length === 1 ? 'translation' : 'translations'} for ${query}`);
 }
 
-function runQueryFromUI(query, { pushHistory = false, allowSuggestions = true } = {}) {
+function runQuery(rawQuery, { pushHistory = false, showSuggestions = false } = {}) {
+    const query = String(rawQuery || '').trim();
+    const slot = getSlot(activeLang);
     if (!query) {
-        hideSuggestions();
-        hideConjTooltip();
-        result.innerHTML = '';
-        renderedEntries.clear();
-        conjTooltips.clear();
-        lastSearchMeta = null;
-        container.classList.remove('has-results');
+        clearResultsView({ toHome: true });
         updateUrl('', langMode, pushHistory);
         return;
     }
-    if (!isReady) return;
+    if (slot.stage === 'idle' || slot.stage === 'loading1' || slot.stage === 'error') {
+        ensureLangLoaded(activeLang);
+        return;
+    }
+
+    if (showSuggestions) {
+        updateSuggestions(slot, query);
+    } else {
+        hideSuggestions();
+    }
+
+    if (isSentenceQuery(slot, query)) {
+        hideSuggestions();
+        renderSentenceBreakdown(slot, query, { pushHistory });
+        return;
+    }
 
     if (langMode === 'en') {
-        if (allowSuggestions) {
-            const enExact = enFrIndex[query.toLowerCase()];
-            const enResolved = enExact ? resolveEnglishQuery(query) : null;
-            if (enResolved && bestFrRank(enResolved.results) < 5000) {
-                hideSuggestions();
-                doEnSearch(query, { pushHistory });
-            } else {
-                const matches = getEnSuggestions(query);
-                if (matches.length > 0) {
-                    showSuggestions(matches);
-                    result.innerHTML = '';
-                    renderedEntries.clear();
-                    lastSearchMeta = null;
-                } else if (resolveEnglishQuery(query)) {
-                    hideSuggestions();
-                    doEnSearch(query, { pushHistory });
-                } else {
-                    hideSuggestions();
-                    result.innerHTML = '';
-                    renderedEntries.clear();
-                    lastSearchMeta = null;
-                }
-            }
-        } else {
-            hideSuggestions();
-            doEnSearch(query, { pushHistory });
-        }
+        doEnSearch(slot, query, { pushHistory });
         return;
     }
-
     if (langMode === 'target') {
-        const hasExact = findAllWords(query).length > 0 || findAllForms(query).length > 0;
-        if (hasExact || !allowSuggestions) {
-            hideSuggestions();
-            if (!hasExact && /\s/.test(query)) {
-                const toks = tokenizeSentence(query);
-                if (toks.length >= 2 && toks.some(t => resolveSentenceToken(t).found)) {
-                    doSentenceBreakdown(query, { pushHistory });
-                    return;
-                }
-            }
-            doSearch(query, { pushHistory });
-        } else {
-            const matches = getTargetSuggestions(query);
-            showSuggestions(matches);
-            result.innerHTML = '';
-            renderedEntries.clear();
-            lastSearchMeta = null;
-        }
+        doTargetSearch(slot, query, { pushHistory });
         return;
     }
 
-    // AUTO mode
-    const hasTargetExact = findAllWords(query).length > 0 || findAllForms(query).length > 0;
-    const enExactList = (enFrIndex && !/\s/.test(query)) ? enFrIndex[query.toLowerCase()] : null;
-    const enExactResolved = enExactList ? resolveEnglishQuery(query) : null;
-    const hasStrongEnExact = !!(enExactResolved && bestFrRank(enExactResolved.results) < 5000);
-    const isSentencePaste = /\s/.test(query) && !hasTargetExact && query.trim().split(/\s+/).length >= 2;
+    const cls = classifyAutoQuery(slot, query);
+    if (cls.mode === 'en') doEnSearch(slot, query, { pushHistory, altBanner: cls.altBanner });
+    else doTargetSearch(slot, query, { pushHistory, altBanner: cls.altBanner });
+}
 
-    if (hasTargetExact || hasStrongEnExact || isSentencePaste || !allowSuggestions) {
-        const classified = classifyAutoQuery(query);
-        hideSuggestions();
-        if (classified.mode === 'sentence') {
-            doSentenceBreakdown(query, { pushHistory });
-        } else if (classified.mode === 'en') {
-            doEnSearch(query, { pushHistory, altBanner: classified.alt });
-        } else {
-            doSearch(query, { pushHistory, altBanner: classified.alt });
+// --- Accessible Combobox Autocomplete ---
+
+function hideSuggestions() {
+    suggestionsEl.innerHTML = '';
+    currentSuggestions = [];
+    selectedIdx = -1;
+    searchInput.setAttribute('aria-expanded', 'false');
+    searchInput.removeAttribute('aria-activedescendant');
+}
+
+function gatherTargetSuggestions(slot, query, limit = 6) {
+    const norm = normalize(query);
+    if (!norm) return [];
+    const results = [];
+    const seen = new Set();
+
+    // 1. Prefix headwords (bounded scan via binary search on sortedWordNorms)
+    const startW = binarySearchPrefix(slot.sortedWordNorms, norm);
+    const wordCands = [];
+    for (let i = startW; i < slot.sortedWordNorms.length && wordCands.length < 40; i++) {
+        const nk = slot.sortedWordNorms[i];
+        if (!nk.startsWith(norm)) break;
+        for (const w of readNormValues(slot.wordNormMap, nk)) {
+            if (seen.has(w)) continue;
+            seen.add(w);
+            const r = slot.wordRank.get(w) ?? 100000;
+            wordCands.push({ word: w, rank: r, isExact: nk === norm, isForm: false });
         }
+    }
+    wordCands.sort((a, b) => (a.isExact !== b.isExact ? (a.isExact ? -1 : 1) : a.rank - b.rank));
+
+    // 2. Inflected forms (always reserve room so forms aren't crowded out!)
+    const formCands = [];
+    const startF = binarySearchPrefix(slot.sortedFormNorms, norm);
+    for (let i = startF; i < slot.sortedFormNorms.length && formCands.length < 16; i++) {
+        const nk = slot.sortedFormNorms[i];
+        if (!nk.startsWith(norm)) break;
+        for (const fk of readNormValues(slot.formNormMap, nk)) {
+            if (seen.has(fk)) continue;
+            const lem = slot.formIndex[fk]?.[0];
+            if (!lem) continue;
+            seen.add(fk);
+            const r = (slot.wordRank.get(lem) ?? 100000) + 120;
+            formCands.push({ word: fk, lemma: lem, rank: r, isExact: nk === norm, isForm: true });
+        }
+    }
+    formCands.sort((a, b) => (a.isExact !== b.isExact ? (a.isExact ? -1 : 1) : a.rank - b.rank));
+
+    const merged = [...wordCands.slice(0, limit), ...formCands.slice(0, 3)]
+        .sort((a, b) => (a.isExact !== b.isExact ? (a.isExact ? -1 : 1) : a.rank - b.rank))
+        .slice(0, limit);
+
+    for (const c of merged) {
+        const entry = c.isForm ? slot.dict?.words?.[c.lemma]?.[0] : slot.dict?.words?.[c.word]?.[0];
+        const meta = c.isForm ? `→ ${c.lemma}` : shortenGloss(entry?.senses?.[0]?.gloss || '', 36);
+        results.push({
+            word: c.word,
+            meta,
+            lang: slot.code,
+            badge: getCfg(slot.code).short,
+            mode: 'target',
+            rank: c.rank,
+            isExact: c.isExact,
+        });
+    }
+    return results;
+}
+
+function gatherEnSuggestions(slot, query, limit = 5) {
+    const low = query.toLowerCase().trim();
+    if (!low || !/^[a-z][a-z'\-\s]*$/i.test(low)) return [];
+    const start = binarySearchPrefix(slot.sortedEnWords, low);
+    const cands = [];
+    for (let i = start; i < slot.sortedEnWords.length && cands.length < 40; i++) {
+        const ew = slot.sortedEnWords[i];
+        if (!ew.startsWith(low)) break;
+        const targets = slot.enIndex[ew];
+        if (!targets?.length) continue;
+        const r = slot.wordRank.get(targets[0]) ?? 100000;
+        cands.push({
+            word: ew,
+            meta: `→ ${targets.slice(0, 2).join(', ')}`,
+            lang: 'en',
+            badge: 'EN',
+            mode: 'en',
+            rank: r,
+            isExact: ew === low,
+        });
+    }
+    cands.sort((a, b) => (a.isExact !== b.isExact ? (a.isExact ? -1 : 1) : a.rank - b.rank));
+    return cands.slice(0, limit);
+}
+
+function updateSuggestions(slot, query) {
+    const q = query.trim();
+    if (!q || q.includes(' ')) {
+        hideSuggestions();
         return;
     }
 
-    const matches = getAutoSuggestions(query);
-    if (matches.length > 0) {
-        showSuggestions(matches);
-        result.innerHTML = '';
-        renderedEntries.clear();
-        lastSearchMeta = null;
-    } else if (resolveEnglishQuery(query)) {
-        hideSuggestions();
-        doEnSearch(query, { pushHistory });
+    let items = [];
+    if (langMode === 'target') {
+        items = gatherTargetSuggestions(slot, q, 8);
+    } else if (langMode === 'en') {
+        items = gatherEnSuggestions(slot, q, 8);
     } else {
+        const tItems = gatherTargetSuggestions(slot, q, 5);
+        const eItems = gatherEnSuggestions(slot, q, 4);
+        // P1 fix: dedupe by (word, mode) so same-spelled bilingual words (pain, red, chat) keep BOTH options!
+        const seenKey = new Set();
+        for (const it of [...tItems, ...eItems]) {
+            const dk = `${it.mode}:${it.word.toLowerCase()}`;
+            if (seenKey.has(dk)) continue;
+            seenKey.add(dk);
+            items.push(it);
+        }
+        items.sort((a, b) => (a.isExact !== b.isExact ? (a.isExact ? -1 : 1) : a.rank - b.rank));
+        items = items.slice(0, 8);
+    }
+
+    if (!items.length) {
         hideSuggestions();
-        result.innerHTML = '';
-        renderedEntries.clear();
-        lastSearchMeta = null;
+        return;
+    }
+
+    currentSuggestions = items;
+    selectedIdx = -1;
+    suggestionsEl.innerHTML = items
+        .map((it, idx) =>
+            `<div class="suggestion-item" id="sugg-opt-${idx}" role="option" aria-selected="false" data-sugg-idx="${idx}"><span class="sugg-word" lang="${it.lang}">${escapeHtml(it.word)}</span><span class="sugg-meta">${escapeHtml(it.meta)}</span><span class="sugg-badge">${escapeHtml(it.badge)}</span></div>`
+        )
+        .join('');
+    searchInput.setAttribute('aria-expanded', 'true');
+    searchInput.removeAttribute('aria-activedescendant');
+}
+
+function setSelectedSuggestion(idx) {
+    selectedIdx = idx;
+    suggestionsEl.querySelectorAll('.suggestion-item').forEach((el, i) => {
+        const sel = i === idx;
+        el.classList.toggle('selected', sel);
+        el.setAttribute('aria-selected', sel ? 'true' : 'false');
+    });
+    if (idx >= 0) {
+        const activeId = `sugg-opt-${idx}`;
+        searchInput.setAttribute('aria-activedescendant', activeId);
+        document.getElementById(activeId)?.scrollIntoView({ block: 'nearest' });
+    } else {
+        searchInput.removeAttribute('aria-activedescendant');
     }
 }
 
-// --- Direction Mode Toggle ---
-
-function setLangMode(mode) {
-    const normalized = (mode === 'fr' || mode === 'es' || mode === 'target') ? 'target'
-        : mode === 'en' ? 'en' : 'auto';
-    langMode = normalized;
-    const cfg = getLangCfg();
-    langToggle.textContent = langMode === 'en' ? `EN→${cfg.badge}` : langMode === 'target' ? `${cfg.badge}→EN` : 'Auto';
-    langToggle.dataset.mode = langMode;
-    search.placeholder = langMode === 'en'
-        ? 'Search English words...'
-        : langMode === 'target'
-            ? `Search ${cfg.name} words...`
-            : `Search ${cfg.name} or English, or paste a sentence...`;
-    try { localStorage.setItem(STORAGE_LANG, langMode); } catch (_) {}
+function commitSuggestion(idx) {
+    const item = currentSuggestions[idx];
+    if (!item) return;
+    searchInput.value = item.word;
+    syncClearButton();
+    hideSuggestions();
+    const slot = getSlot(activeLang);
+    if (item.mode === 'en') doEnSearch(slot, item.word, { pushHistory: true });
+    else doTargetSearch(slot, item.word, { pushHistory: true });
 }
 
-function cycleLangMode() {
-    const order = ['auto', 'target', 'en'];
-    const next = order[(order.indexOf(langMode) + 1) % order.length];
-    setLangMode(next);
-    const q = search.value.trim();
-    if (q) {
-        runQueryFromUI(q, { pushHistory: true, allowSuggestions: false });
-    } else {
-        updateUrl('', langMode, false);
-        search.focus();
+// --- Native <dialog> Modals + History Back Integration ---
+
+function openDialog(dialogEl, focusEl = null) {
+    closeAudioPopover();
+    if (dialogEl.open) return;
+    openDialogBefore = document.activeElement;
+    dialogEl.showModal();
+    if (!dialogHistoryPushed) {
+        try {
+            history.pushState({ modal: dialogEl.id, l: activeLang, q: searchInput.value.trim(), mode: langMode }, '', window.location.href);
+            dialogHistoryPushed = true;
+        } catch (_) {}
+    }
+    if (focusEl) requestAnimationFrame(() => focusEl.focus());
+}
+
+function closeOpenDialogs({ fromPopstate = false } = {}) {
+    let closedAny = false;
+    for (const d of [savedModal, drillModal, shortcutsModal]) {
+        if (d.open) {
+            d.close();
+            closedAny = true;
+        }
+    }
+    if (closedAny && dialogHistoryPushed && !fromPopstate) {
+        dialogHistoryPushed = false;
+        try { history.back(); } catch (_) {}
+    } else if (fromPopstate) {
+        dialogHistoryPushed = false;
+    }
+    if (closedAny && openDialogBefore && openDialogBefore.isConnected) {
+        openDialogBefore.focus();
+        openDialogBefore = null;
     }
 }
 
-// --- Modals (Saved Words + Anki Export + Conjugation Drill + Shortcuts) ---
-
-function openModal(modalEl) {
-    hideConjTooltip();
-    closeAllModals();
-    modalEl.classList.add('open');
-}
-
-function closeAllModals() {
-    [savedModal, drillModal, shortcutsModal].forEach(m => m.classList.remove('open'));
-}
-
-function anyModalOpen() {
-    return [savedModal, drillModal, shortcutsModal].some(m => m.classList.contains('open'));
-}
+// --- Saved Words & Anki Export ---
 
 function renderSavedModal() {
-    if (savedWords.length === 0) {
-        savedModalBody.innerHTML = '<div class="saved-empty">No saved words yet.<br>Click <strong>☆</strong> (or press <kbd>s</kbd>) on any entry to save words for study and Anki export.</div>';
+    if (!savedWords.length) {
+        savedModalBody.innerHTML = '<p class="saved-empty">No saved words yet. Star any dictionary entry to build your study deck.</p>';
         exportAnkiBtn.disabled = true;
         drillSavedBtn.disabled = true;
         return;
     }
     exportAnkiBtn.disabled = false;
-    const savedActiveVerbs = savedWords.filter(w => w.pos === 'verb' && (w.lang || 'fr') === activeLang);
-    drillSavedBtn.disabled = savedActiveVerbs.length === 0;
-    drillSavedBtn.textContent = `Drill Saved ${getLangCfg().badge} Verbs`;
+    const hasVerbs = savedWords.some((s) => s.lang === activeLang && s.pos === 'verb');
+    drillSavedBtn.disabled = !hasVerbs;
 
-    let html = '<div class="saved-list">';
-    for (const item of savedWords) {
-        const itemLang = item.lang === 'es' ? 'es' : 'fr';
-        const meta = [item.pos, item.gender ? `(${item.gender})` : '', item.ipa].filter(Boolean).join(' · ');
-        html += `<div class="saved-item">`;
-        html += `<div class="saved-item-main" data-saved-lookup="${escapeHtml(item.word)}" data-saved-lang="${itemLang}">`;
-        html += `<div class="saved-item-top"><span class="saved-lang-pill${itemLang === 'es' ? ' es' : ''}">${itemLang.toUpperCase()}</span><span class="saved-item-word">${escapeHtml(item.word)}</span><span class="saved-item-meta">${escapeHtml(meta)}</span></div>`;
-        html += `<div class="saved-item-gloss">${escapeHtml(item.gloss)}</div>`;
-        html += `</div>`;
-        html += `<button type="button" class="saved-remove" data-saved-remove="${escapeHtml(item.word)}" data-saved-lang="${itemLang}" aria-label="Remove">&times;</button>`;
-        html += `</div>`;
+    savedModalBody.innerHTML = savedWords
+        .map((s, idx) =>
+            `<div class="saved-item"><button type="button" class="saved-item-btn" data-action="open-saved" data-word="${escapeHtml(s.word)}" data-lang="${escapeHtml(s.lang)}"><strong lang="${escapeHtml(s.lang)}">${escapeHtml(s.word)}</strong><span class="saved-lang-tag">${escapeHtml(s.lang.toUpperCase())}</span><span class="sugg-meta">${escapeHtml(s.gloss)}</span></button><button type="button" class="saved-remove-btn" data-action="remove-saved" data-idx="${idx}" aria-label="Remove ${escapeHtml(s.word)}">&times;</button></div>`
+        )
+        .join('');
+}
+
+function escapeTsvField(str) {
+    const clean = String(str || '').replace(/[\t\r\n]+/g, ' ').trim();
+    if (clean.startsWith('"') || clean.includes('"')) {
+        return `"${clean.replace(/"/g, '""')}"`;
     }
-    html += '</div>';
-    savedModalBody.innerHTML = html;
+    return clean;
 }
 
 function buildAnkiTsv(items) {
-    const cleanCell = (s) => String(s || '').replace(/[\t\r\n]+/g, ' ').trim();
-    const lines = ['#separator:tab', '#html:false', '#columns:Word\tLanguage\tMeta\tIPA\tDefinition\tExample'];
-    for (const item of items) {
-        const meta = [item.pos, item.gender].filter(Boolean).join(' ');
-        const langCode = (item.lang || 'fr').toUpperCase();
-        lines.push([
-            cleanCell(item.word),
-            langCode,
-            cleanCell(meta),
-            cleanCell(item.ipa),
-            cleanCell(item.gloss),
-            cleanCell(item.example)
-        ].join('\t'));
-    }
-    return lines.join('\n') + '\n';
+    // P1/P2 fix: language-scoped uniqueness key + #tags column + RFC quoting!
+    const header = [
+        '#separator:tab',
+        '#html:false',
+        '#tags column:5',
+    ];
+    const rows = items.map((s) => {
+        const front = `${s.word} [${s.lang.toUpperCase()}]`;
+        const back = s.gloss || '';
+        const ipa = s.ipa || '';
+        const pos = s.pos || '';
+        const tags = `instantdict instantdict::${s.lang}${pos ? ` ${pos}` : ''}`;
+        return [front, back, ipa, pos, tags].map(escapeTsvField).join('\t');
+    });
+    return [...header, ...rows].join('\n') + '\n';
 }
 
 function downloadAnkiTsv() {
-    if (savedWords.length === 0) return;
+    if (!savedWords.length) return;
     const tsv = buildAnkiTsv(savedWords);
     const blob = new Blob([tsv], { type: 'text/tab-separated-values;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
+    const dateStr = new Date().toISOString().slice(0, 10);
     a.href = url;
-    a.download = 'instantdict-anki.tsv';
+    a.download = `instantdict-saved-${dateStr}.tsv`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// --- Conjugation Drill (Multi-Language FR & ES) ---
+// --- Conjugation Drill (Pipeline-Backed Irregulars + Strict Accent Grading) ---
 
 const drillState = {
-    lang: 'fr',
-    pool: 'core',        // 'core' | 'saved' | 'top100'
+    pool: 'irregulars', // 'irregulars' | 'top100' | 'saved'
     tense: 'all',
     streak: 0,
     correct: 0,
     total: 0,
-    current: null,       // { verb, gloss, tenseLabel, pronoun, expected }
-    answered: false
+    answered: false,
+    current: null, // { verb, lang, gloss, tenseKey, tenseLabel, personIdx, pronoun, expected, allVerbForms }
 };
 
-const drillModalTitle = document.getElementById('drillModalTitle');
-const drillPoolPills = document.getElementById('drillPoolPills');
-const drillTensePills = document.getElementById('drillTensePills');
-const drillStreakEl = document.getElementById('drillStreak');
-const drillScoreEl = document.getElementById('drillScore');
-const drillTenseLabel = document.getElementById('drillTenseLabel');
-const drillVerbLabel = document.getElementById('drillVerbLabel');
-const drillGlossLabel = document.getElementById('drillGlossLabel');
-const drillPronounLabel = document.getElementById('drillPronounLabel');
-const drillInput = document.getElementById('drillInput');
-const drillFeedback = document.getElementById('drillFeedback');
-const drillSubmitBtn = document.getElementById('drillSubmitBtn');
-const drillSkipBtn = document.getElementById('drillSkipBtn');
-const drillInspectBtn = document.getElementById('drillInspectBtn');
-
-function getDrillVerbEntries() {
-    if (!dict) return [];
-    const cfg = getLangCfg();
-    let candidates = [];
-    if (drillState.pool === 'saved') {
-        candidates = savedWords
-            .filter(s => s.pos === 'verb' && (s.lang || 'fr') === activeLang)
-            .map(s => s.word.toLowerCase());
-    } else if (drillState.pool === 'top100') {
-        for (const w of wordList) {
-            const ve = dict.words[w]?.find(e => hasConjugatableForms(e) && e.forms.length > 10);
-            if (ve) {
-                candidates.push(w);
-                if (candidates.length >= 100) break;
-            }
-        }
-    } else {
-        candidates = cfg.drillVerbs;
-    }
-
-    const entries = [];
-    for (const w of candidates) {
-        const ve = dict.words[w]?.find(e => hasConjugatableForms(e));
-        if (ve) entries.push(ve);
-    }
-    return entries;
+function resetDrillScore() {
+    drillState.streak = 0;
+    drillState.correct = 0;
+    drillState.total = 0;
+    drillState.current = null;
+    drillState.answered = false;
 }
 
-function renderDrillControls() {
-    const cfg = getLangCfg();
-    drillModalTitle.textContent = `${cfg.name} Conjugation Drill`;
-    const savedVerbCount = savedWords.filter(s => s.pos === 'verb' && (s.lang || 'fr') === activeLang).length;
-    const pools = [
-        { id: 'core', label: 'Core Irregulars' },
-        { id: 'top100', label: 'Top 100 Verbs' },
-        { id: 'saved', label: `Saved Verbs (${savedVerbCount})` },
-    ];
-    drillPoolPills.innerHTML = pools.map(p =>
-        `<button type="button" class="drill-pill${drillState.pool === p.id ? ' active' : ''}" data-drill-pool="${p.id}"${p.id === 'saved' && savedVerbCount === 0 ? ' disabled' : ''}>${escapeHtml(p.label)}</button>`
-    ).join('');
+function getDrillPoolVerbs(slot) {
+    const cfg = getCfg(slot.code);
+    const wordsObj = slot.dict?.words || {};
 
-    drillTensePills.innerHTML = cfg.drillTenses.map(t =>
-        `<button type="button" class="drill-pill${drillState.tense === t.id ? ' active' : ''}" data-drill-tense="${t.id}">${escapeHtml(t.label)}</button>`
-    ).join('');
+    if (drillState.pool === 'saved') {
+        return savedWords
+            .filter((s) => s.lang === slot.code)
+            .map((s) => wordsObj[s.word.toLowerCase()]?.find((e) => e.pos === 'verb' && e.forms?.length > 4))
+            .filter(Boolean);
+    }
 
-    drillStreakEl.textContent = `Streak: ${drillState.streak}`;
-    drillScoreEl.textContent = `Score: ${drillState.correct} / ${drillState.total}`;
+    if (drillState.pool === 'top100') {
+        if (!slot.top100Verbs) {
+            const verbs = [];
+            for (const w of slot.wordList) {
+                const v = wordsObj[w]?.find((e) => e.pos === 'verb' && e.forms?.length > 4);
+                if (v) verbs.push(v);
+                if (verbs.length >= 100) break;
+            }
+            slot.top100Verbs = verbs;
+        }
+        return slot.top100Verbs;
+    }
+
+    if (!slot.coreIrregVerbs) {
+        slot.coreIrregVerbs = cfg.coreIrregulars
+            .map((w) => wordsObj[w]?.find((e) => e.pos === 'verb' && e.forms?.length > 4 && e.irr_tenses?.length))
+            .filter(Boolean);
+    }
+    return slot.coreIrregVerbs;
+}
+
+function collectAllVerbFormSet(conjData) {
+    const set = new Set();
+    for (const arr of Object.values(conjData)) {
+        for (const c of (arr || [])) {
+            if (!c) continue;
+            const raw = (c.plain || c.form).toLowerCase();
+            set.add(raw);
+            if (raw.includes(' / ')) raw.split(' / ').forEach((p) => set.add(p.trim()));
+        }
+    }
+    return set;
+}
+
+function syncDrillChrome() {
+    const cfg = getCfg(activeLang);
+    drillModalTitle.textContent = `${cfg.name} drill`;
+    drillPoolSelect.value = drillState.pool;
+
+    // Populate tense dropdown for active language
+    const validKeys = cfg.drillTenses.map((t) => t.key);
+    if (!validKeys.includes(drillState.tense)) drillState.tense = 'all';
+    drillTenseSelect.innerHTML = cfg.drillTenses
+        .map((t) => `<option value="${t.key}"${t.key === drillState.tense ? ' selected' : ''}>${escapeHtml(t.label)}</option>`)
+        .join('');
+
+    // Vosotros opt-in ONLY for Spanish (off by default!)
+    drillVosotrosWrap.hidden = activeLang !== 'es';
+    drillVosotros.checked = includeVosotros;
+
+    // Accent helper keys
+    drillAccentsEl.innerHTML = cfg.accents
+        .map((ch) => `<button type="button" class="accent-key" data-accent-char="${escapeHtml(ch)}" aria-label="Insert ${escapeHtml(ch)}">${escapeHtml(ch)}</button>`)
+        .join('');
+
+    drillStatsEl.textContent = drillState.total > 0
+        ? `${drillState.correct}/${drillState.total} · ${drillState.streak} in a row`
+        : '';
 }
 
 function nextDrillQuestion() {
-    const cfg = getLangCfg();
-    const verbs = getDrillVerbEntries();
-    if (verbs.length === 0) {
-        drillTenseLabel.textContent = '';
-        drillVerbLabel.textContent = 'No verbs available';
-        drillGlossLabel.textContent = 'Dictionary is still loading or no verbs saved in this deck.';
-        drillPronounLabel.textContent = '';
+    const slot = getSlot(activeLang);
+    const cfg = getCfg(activeLang);
+    const verbs = getDrillPoolVerbs(slot);
+    drillState.answered = false;
+    drillState.current = null;
+    drillFeedbackEl.textContent = '';
+    drillFeedbackEl.className = 'drill-feedback';
+    drillInspectBtn.hidden = true;
+    drillSubmitBtn.textContent = 'Check';
+    drillInput.value = '';
+
+    if (!verbs.length) {
+        const msg = slot.stage === 'loading1'
+            ? 'Loading dictionary…'
+            : drillState.pool === 'saved'
+                ? `No saved ${cfg.name} verbs yet.`
+                : 'No verbs available for this pool.';
+        drillVerbEl.textContent = '—';
+        drillGlossEl.textContent = msg;
+        drillCueEl.textContent = '';
         drillInput.disabled = true;
+        drillSubmitBtn.disabled = true;
         return;
     }
-    drillInput.disabled = false;
 
-    const tenses = cfg.drillTenses;
-    const activeTenses = drillState.tense === 'all'
-        ? tenses.filter(t => t.id !== 'all')
-        : tenses.filter(t => t.id === drillState.tense);
+    const coreTenseKeys = cfg.drillTenses.filter((t) => t.key !== 'all').map((t) => t.key);
+    const allowedPersons = activeLang === 'es' && !includeVosotros ? [0, 1, 2, 3, 5] : [0, 1, 2, 3, 4, 5];
 
-    for (let attempt = 0; attempt < 50; attempt++) {
-        const verbEntry = verbs[Math.floor(Math.random() * verbs.length)];
-        const tense = activeTenses[Math.floor(Math.random() * activeTenses.length)];
-        const personIdx = Math.floor(Math.random() * 6);
-        let expected = null;
+    let chosen = null;
+    for (let attempt = 0; attempt < 80; attempt++) {
+        const entry = verbs[Math.floor(Math.random() * verbs.length)];
+        const conj = activeLang === 'es' ? extractEsConjugationData(entry, slot) : extractFrConjugationData(entry, slot);
 
-        if (tense.special === 'pcomp') {
-            const pc = computeFrPasseCompose(verbEntry);
-            if (pc.plain[personIdx] && pc.plain[personIdx] !== '—') expected = pc.plain[personIdx];
-        } else if (tense.special === 'perf') {
-            const perf = computeEsPerfecto(verbEntry);
-            if (perf.forms[personIdx] && perf.forms[personIdx] !== '—') expected = perf.forms[personIdx];
-        } else {
-            const [person, number] = PERSON_TAGS[personIdx];
-            const excl = tense.exclude || [];
-            const match = verbEntry.forms.find(f => {
-                const tags = f.tags || [];
-                if (activeLang === 'es' && tags.some(t => ES_BAD_FORM_TAGS.has(t))) return false;
-                if (excl.some(t => tags.includes(t))) return false;
-                return tense.tags.every(t => tags.includes(t)) && tags.includes(person) && tags.includes(number);
-            });
-            if (match && match.form && match.form !== '-') expected = match.form;
-        }
+        // Core Irregulars ONLY drills tenses & persons that actually have pipeline-verified irregularity (tier >= 1)!
+        const candidateTenses = drillState.tense !== 'all'
+            ? [drillState.tense]
+            : (drillState.pool === 'irregulars' && entry.irr_tenses?.length ? entry.irr_tenses : coreTenseKeys);
+        if (!candidateTenses.length) continue;
 
-        if (expected) {
-            drillState.current = {
-                verb: verbEntry.word,
-                gloss: shortenGloss(verbEntry.senses?.[0]?.gloss || ''),
-                tenseLabel: tense.label,
-                pronoun: cfg.persons[personIdx],
-                expected
-            };
-            drillState.answered = false;
-            drillTenseLabel.textContent = tense.label;
-            drillVerbLabel.textContent = verbEntry.word;
-            drillGlossLabel.textContent = drillState.current.gloss;
-            drillPronounLabel.textContent = cfg.persons[personIdx];
-            drillInput.value = '';
-            drillInput.className = 'drill-input';
-            drillFeedback.textContent = '';
-            drillFeedback.className = 'drill-feedback';
-            drillSubmitBtn.textContent = 'Check';
-            drillInput.focus();
-            return;
-        }
+        const tk = candidateTenses[Math.floor(Math.random() * candidateTenses.length)];
+        const rowArr = conj.data[tk];
+        if (!rowArr) continue;
+
+        const validPersons = allowedPersons.filter((i) => {
+            if (!rowArr[i]) return false;
+            if (drillState.pool === 'irregulars' && drillState.tense === 'all') {
+                return getIrrMeta(entry, tk, i).tier >= 1;
+            }
+            return true;
+        });
+        if (!validPersons.length) continue;
+
+        const pIdx = validPersons[Math.floor(Math.random() * validPersons.length)];
+        const cell = rowArr[pIdx];
+        const expected = (cell.plain || cell.form).split(' / ')[0].trim();
+        const pronoun = activeLang === 'fr' ? formatFrPronoun(pIdx, expected) : cfg.persons[pIdx];
+        const irr = getIrrMeta(entry, tk, pIdx);
+
+        chosen = {
+            verb: entry.word,
+            lang: activeLang,
+            gloss: shortenGloss(entry.senses?.[0]?.gloss || '', 38),
+            tenseKey: tk,
+            tenseLabel: cfg.tenseMeta[tk].label,
+            personIdx: pIdx,
+            pronoun,
+            expected,
+            reason: irr.reason || '',
+            allForms: collectAllVerbFormSet(conj.data),
+        };
+        break;
     }
+
+    if (!chosen) {
+        // P1 fix: never leave a stale prompt wired to an old answer!
+        drillVerbEl.textContent = '—';
+        drillGlossEl.textContent = 'No matching forms for this tense and pool.';
+        drillCueEl.textContent = '';
+        drillInput.disabled = true;
+        drillSubmitBtn.disabled = true;
+        return;
+    }
+
+    drillState.current = chosen;
+    drillVerbEl.textContent = chosen.verb;
+    drillVerbEl.setAttribute('lang', activeLang);
+    drillGlossEl.textContent = chosen.gloss;
+    drillCueEl.textContent = `${chosen.pronoun} · ${chosen.tenseLabel}`;
+    drillInput.disabled = false;
+    drillSubmitBtn.disabled = false;
+    drillInput.focus();
 }
 
 function checkDrillAnswer() {
-    if (!drillState.current) return;
     if (drillState.answered) {
         nextDrillQuestion();
         return;
     }
+    const cur = drillState.current;
+    if (!cur) return;
 
-    const raw = drillInput.value.trim();
+    const raw = drillInput.value.trim().toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ');
     if (!raw) return;
 
-    const expected = drillState.current.expected;
-    drillState.answered = true;
-    drillState.total++;
+    // Strip any variant of the subject pronoun (splitting on '/', supporting él/ella/usted/on/nosotras/j’)
+    const pronVariants = [];
+    for (const part of cur.pronoun.toLowerCase().split('/')) {
+        const p = part.trim();
+        if (!p) continue;
+        pronVariants.push(p);
+        if (p === 'ud.') pronVariants.push('ud', 'usted');
+        if (p === 'uds.') pronVariants.push('uds', 'ustedes');
+        if (p === 'il' || p === 'elle') pronVariants.push('on');
+        if (p === 'nosotros') pronVariants.push('nosotras');
+        if (p === 'vosotros') pronVariants.push('vosotras');
+        if (p === 'ellos') pronVariants.push('ellas');
+    }
+    let cleaned = raw;
+    for (const pv of pronVariants) {
+        if (pv.endsWith("'") && cleaned.startsWith(pv)) {
+            cleaned = cleaned.slice(pv.length).trim();
+            break;
+        }
+        if (cleaned.startsWith(pv + ' ')) {
+            cleaned = cleaned.slice(pv.length + 1).trim();
+            break;
+        }
+    }
 
-    if (raw.toLowerCase() === expected.toLowerCase()) {
+    const expected = cur.expected.toLowerCase().replace(/[’‘]/g, "'");
+    drillState.total++;
+    drillState.answered = true;
+
+    if (cleaned === expected) {
         drillState.correct++;
         drillState.streak++;
-        drillInput.className = 'drill-input correct';
-        drillFeedback.className = 'drill-feedback correct';
-        drillFeedback.textContent = `✓ Correct! (${drillState.current.pronoun} ${expected})`;
-    } else if (normalize(raw) === normalize(expected)) {
-        drillState.correct++;
-        drillState.streak++;
-        drillInput.className = 'drill-input almost';
-        drillFeedback.className = 'drill-feedback almost';
-        drillFeedback.textContent = `~ Watch the accent: ${expected}`;
+        drillFeedbackEl.className = 'drill-feedback correct';
+        drillFeedbackEl.textContent = `✓ ${cur.pronoun} ${cur.expected}`;
+    } else if (normalize(cleaned) === normalize(expected)) {
+        // P0 fix: NEVER count an accent-stripped answer as correct!
+        drillState.streak = 0;
+        if (cur.allForms.has(cleaned)) {
+            drillFeedbackEl.className = 'drill-feedback wrong';
+            drillFeedbackEl.textContent = `✗ “${cleaned}” is a different form — expected ${cur.pronoun} ${cur.expected}`;
+        } else {
+            drillFeedbackEl.className = 'drill-feedback almost';
+            drillFeedbackEl.textContent = `Check the accent: ${cur.pronoun} ${cur.expected}`;
+        }
     } else {
         drillState.streak = 0;
-        drillInput.className = 'drill-input wrong';
-        drillFeedback.className = 'drill-feedback wrong';
-        drillFeedback.textContent = `✗ Answer: ${expected}`;
+        drillFeedbackEl.className = 'drill-feedback wrong';
+        drillFeedbackEl.textContent = `✗ ${cur.pronoun} ${cur.expected}${cur.reason ? ` — ${cur.reason}` : ''}`;
     }
 
     drillSubmitBtn.textContent = 'Next →';
-    renderDrillControls();
+    drillInspectBtn.hidden = false;
+    syncDrillChrome();
 }
 
 function openDrillModal(pool = null) {
-    if (drillState.lang !== activeLang) {
-        drillState.lang = activeLang;
-        drillState.tense = 'all';
-        if (drillState.pool === 'saved' && savedWords.filter(s => s.pos === 'verb' && (s.lang || 'fr') === activeLang).length === 0) {
-            drillState.pool = 'core';
-        }
-    }
     if (pool) drillState.pool = pool;
-    openModal(drillModal);
-    renderDrillControls();
+    syncDrillChrome();
+    openDialog(drillModal, drillInput);
     nextDrillQuestion();
 }
 
 // --- Event Listeners ---
 
+function syncClearButton() {
+    clearBtn.hidden = !searchInput.value;
+}
+
 langSwitcher.addEventListener('click', (e) => {
-    const btn = e.target.closest('.lang-seg');
-    if (btn && btn.dataset.dictLang) {
-        switchDictionaryLanguage(btn.dataset.dictLang, { pushHistory: true });
-    }
+    const btn = e.target.closest('.lang-seg[data-dict-lang]');
+    if (!btn) return;
+    switchDictionaryLanguage(btn.dataset.dictLang, { pushHistory: true, keepQuery: true });
 });
 
-search.addEventListener('input', () => {
+// Radiogroup arrow-key support (WCAG roving tabindex)
+langSwitcher.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const next = activeLang === 'fr' ? 'es' : 'fr';
+    switchDictionaryLanguage(next, { pushHistory: true, keepQuery: true });
+    langSwitcher.querySelector(`[data-dict-lang="${next}"]`)?.focus();
+});
+
+brand.addEventListener('click', () => {
+    searchInput.value = '';
     syncClearButton();
-    runQueryFromUI(search.value.trim(), { pushHistory: false, allowSuggestions: true });
+    clearResultsView({ toHome: true });
+    updateUrl('', langMode, true);
+    searchInput.focus();
 });
 
-search.addEventListener('keydown', (e) => {
-    if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        cycleLangMode();
+clearBtn.addEventListener('click', () => {
+    searchInput.value = '';
+    syncClearButton();
+    clearResultsView({ toHome: true });
+    updateUrl('', langMode, false);
+    searchInput.focus();
+});
+
+langToggle.addEventListener('click', cycleLangMode);
+
+// P1 fix: 120ms debounce on typing, without destroying suggestions mid-word!
+searchInput.addEventListener('input', () => {
+    syncClearButton();
+    clearTimeout(debounceTimer);
+    const q = searchInput.value.trim();
+    if (!q) {
+        clearResultsView({ toHome: true });
+        updateUrl('', langMode, false);
         return;
     }
+    const slot = getSlot(activeLang);
+    if (slot.stage !== 'stage1' && slot.stage !== 'loading2' && slot.stage !== 'full') return;
 
-    const hasVisible = suggestions.classList.contains('visible') && currentSuggestions.length > 0;
-    if (!hasVisible) {
-        if (e.key === 'Enter') {
-            const q = search.value.trim();
-            if (q) runQueryFromUI(q, { pushHistory: true, allowSuggestions: false });
-        } else if (e.key === 'Escape' && search.value) {
-            resetToHome(false);
+    // Immediate suggestions update on single-word typing; debounced full render!
+    if (!q.includes(' ')) updateSuggestions(slot, q);
+    else hideSuggestions();
+
+    debounceTimer = setTimeout(() => {
+        if (searchInput.value.trim() !== q) return;
+        runQuery(q, { pushHistory: false, showSuggestions: !q.includes(' ') });
+    }, 120);
+});
+
+// P0 fix: Tab is NEVER hijacked in #search! Mode cycling uses Alt+M (handled once at document level) or the mode button.
+searchInput.addEventListener('keydown', (e) => {
+    const hasOpen = currentSuggestions.length > 0 && searchInput.getAttribute('aria-expanded') === 'true';
+    if (e.key === 'ArrowDown' && hasOpen) {
+        e.preventDefault();
+        setSelectedSuggestion((selectedIdx + 1) % currentSuggestions.length);
+        return;
+    }
+    if (e.key === 'ArrowUp' && hasOpen) {
+        e.preventDefault();
+        setSelectedSuggestion(selectedIdx <= 0 ? currentSuggestions.length - 1 : selectedIdx - 1);
+        return;
+    }
+    if (e.key === 'Enter') {
+        clearTimeout(debounceTimer);
+        e.preventDefault();
+        if (hasOpen && selectedIdx >= 0) {
+            commitSuggestion(selectedIdx);
+        } else {
+            runQuery(searchInput.value.trim(), { pushHistory: true, showSuggestions: false });
         }
         return;
     }
-
-    if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        selectedIdx = Math.min(selectedIdx + 1, currentSuggestions.length - 1);
-        updateSelectedSuggestion();
-    } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        selectedIdx = Math.max(selectedIdx - 1, -1);
-        updateSelectedSuggestion();
-    } else if (e.key === 'Enter') {
-        e.preventDefault();
-        if (selectedIdx >= 0 && currentSuggestions[selectedIdx]) {
-            const s = currentSuggestions[selectedIdx];
-            selectSuggestionItem(s.word, s.lang);
-        } else {
-            const q = search.value.trim();
+    if (e.key === 'Escape') {
+        if (hasOpen) {
+            e.preventDefault();
             hideSuggestions();
-            if (q) runQueryFromUI(q, { pushHistory: true, allowSuggestions: false });
+        } else if (searchInput.value) {
+            e.preventDefault();
+            searchInput.value = '';
+            syncClearButton();
+            clearResultsView({ toHome: true });
+            updateUrl('', langMode, false);
         }
-    } else if (e.key === 'Escape') {
-        hideSuggestions();
     }
 });
 
-suggestions.addEventListener('click', (e) => {
-    const item = e.target.closest('.suggestion');
-    if (item) selectSuggestionItem(item.dataset.word, item.dataset.lang);
+suggestionsEl.addEventListener('mousedown', (e) => {
+    const item = e.target.closest('.suggestion-item[data-sugg-idx]');
+    if (!item) return;
+    e.preventDefault();
+    commitSuggestion(Number(item.dataset.suggIdx));
 });
 
-// Delegated click handler inside #result
-result.addEventListener('click', (e) => {
-    const target = e.target.closest('[data-action]');
-    if (!target) return;
-    const action = target.dataset.action;
-
-    if (action === 'play-audio') {
-        playAudio(target.dataset.audio, target);
-    } else if (action === 'speak-tts') {
-        speakTts(target.dataset.text, target.dataset.bcp47, target);
-    } else if (action === 'toggle-conjugation') {
-        toggleConjugation(target.dataset.entryId, target);
-    } else if (action === 'toggle-etym') {
-        toggleEtym(target.dataset.etymId);
-    } else if (action === 'toggle-star') {
-        const meta = renderedEntries.get(target.dataset.entryId);
-        if (meta?.entry) toggleSaveEntry(meta.entry, meta.lang);
-    } else if (action === 'expand-lex') {
-        const row = document.getElementById(target.dataset.rowId);
-        if (row) {
-            row.querySelectorAll('[data-lex-extra="1"]').forEach(el => { el.style.display = ''; });
-            target.remove();
-        }
-    } else if (action === 'lookup-target') {
-        const word = target.dataset.word;
-        if (word) {
-            if (langMode === 'en') setLangMode('target');
-            search.value = word;
-            syncClearButton();
-            hideSuggestions();
-            doSearch(word, { pushHistory: true, urlLang: langMode === 'auto' ? 'auto' : 'target' });
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-        }
-    } else if (action === 'jump-or-lookup') {
-        const word = target.dataset.word;
-        if (!word) return;
-        const matchingCard = Array.from(result.querySelectorAll('.entry'))
-            .find(el => el.dataset.word === word.toLowerCase());
-        if (matchingCard) {
-            matchingCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        } else {
-            if (langMode === 'en') setLangMode('target');
-            search.value = word;
-            syncClearButton();
-            hideSuggestions();
-            doSearch(word, { pushHistory: true, urlLang: langMode === 'auto' ? 'auto' : 'target' });
-        }
-    } else if (action === 'force-en') {
-        doEnSearch(target.dataset.query, { pushHistory: true, urlLang: 'en' });
-    } else if (action === 'force-target') {
-        doSearch(target.dataset.query, { pushHistory: true, urlLang: 'target' });
-    } else if (action === 'inspect-token') {
-        inspectSentenceToken(Number(target.dataset.tokenIdx), target.dataset.word, target.dataset.matchedForm);
-    }
+starterRow.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-action="starter"]');
+    if (!btn) return;
+    searchInput.value = btn.dataset.query;
+    syncClearButton();
+    runQuery(btn.dataset.query, { pushHistory: true, showSuggestions: false });
 });
-
-// Delegated instant conjugation explanation hover + keyboard focus listeners
-result.addEventListener('mouseover', (e) => {
-    const tipEl = e.target.closest('[data-tip-id]');
-    if (tipEl && tipEl !== activeTipTarget) showConjTooltip(tipEl);
-});
-
-result.addEventListener('mouseout', (e) => {
-    const tipEl = e.target.closest('[data-tip-id]');
-    if (!tipEl) return;
-    const toEl = e.relatedTarget?.closest?.('[data-tip-id]');
-    if (toEl !== tipEl) hideConjTooltip();
-});
-
-result.addEventListener('focusin', (e) => {
-    const tipEl = e.target.closest('[data-tip-id]');
-    if (tipEl) showConjTooltip(tipEl);
-});
-
-result.addEventListener('focusout', (e) => {
-    const tipEl = e.target.closest('[data-tip-id]');
-    if (tipEl && tipEl === activeTipTarget) hideConjTooltip();
-});
-
-container.addEventListener('transitionend', () => {
-    if (activeTipTarget) positionConjTooltip(activeTipTarget);
-});
-
-window.addEventListener('scroll', hideConjTooltip, { passive: true });
-window.addEventListener('resize', () => {
-    hideConjTooltip();
-    result.querySelectorAll('.conjugation-tables-outer').forEach(syncTableScrollHints);
-}, { passive: true });
 
 recentBar.addEventListener('click', (e) => {
-    if (e.target.id === 'clearRecentBtn') {
+    const clear = e.target.closest('[data-action="clear-recent"]');
+    if (clear) {
         recentByLang[activeLang] = [];
-        try { localStorage.setItem(STORAGE_RECENT, JSON.stringify(recentByLang)); } catch (_) {}
-        renderRecentBar();
+        try { localStorage.setItem(STORAGE.recent, JSON.stringify(recentByLang)); } catch (_) {}
+        renderHomeHelpers();
         return;
     }
-    const chip = e.target.closest('.recent-chip');
-    if (chip) {
-        const q = chip.dataset.recentQ;
-        search.value = q;
-        syncClearButton();
-        runQueryFromUI(q, { pushHistory: true, allowSuggestions: false });
-    }
+    const btn = e.target.closest('[data-action="recent"]');
+    if (!btn) return;
+    searchInput.value = btn.dataset.query;
+    syncClearButton();
+    runQuery(btn.dataset.query, { pushHistory: true, showSuggestions: false });
 });
 
-status.addEventListener('click', (e) => {
-    if (e.target.id === 'retryBtn') {
-        const slot = langCache[activeLang];
+statusEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    if (btn.dataset.action === 'retry-stage1') {
+        const slot = getSlot(activeLang);
         slot.stage = 'idle';
         slot.stage1Promise = null;
         ensureLangLoaded(activeLang);
+    } else if (btn.dataset.action === 'retry-stage2') {
+        const slot = getSlot(activeLang);
+        slot.stage = 'stage1';
+        slot.stage2Promise = null;
+        setStatus(`Retrying full ${getCfg(activeLang).name} dictionary…`);
+        ensureLangFull(activeLang);
     }
 });
 
-clearBtn.addEventListener('click', () => resetToHome(false));
-brand.addEventListener('click', () => resetToHome(true));
-langToggle.addEventListener('click', cycleLangMode);
+resultEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
 
+    if (action === 'toggle-star') {
+        const meta = renderedEntries.get(btn.dataset.entryId);
+        if (meta) toggleSaveWord(meta.entry, meta.lang);
+        return;
+    }
+    if (action === 'play-entry') {
+        const meta = renderedEntries.get(btn.dataset.entryId);
+        if (!meta) return;
+        const pref = getPreferredAudio(meta.entry, meta.lang);
+        playAudioUrl(pref?.url || null, {
+            fallbackText: meta.entry.word,
+            lang: meta.lang,
+            region: pref?.code || preferredRegionByLang[meta.lang],
+            btn,
+        });
+        return;
+    }
+    if (action === 'open-audio-menu') {
+        if (!audioPopover.hidden && popoverAnchorBtn === btn) closeAudioPopover({ restoreFocus: true });
+        else openAudioPopover(btn, btn.dataset.entryId);
+        return;
+    }
+    if (action === 'toggle-disclosure') {
+        const item = btn.closest('.disclosure-item');
+        if (!item) return;
+        const willOpen = !item.classList.contains('is-open');
+        item.classList.toggle('is-open', willOpen);
+        btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        if (willOpen && item.dataset.disclosure === 'conj') {
+            mountConjugationForItem(item);
+        }
+        return;
+    }
+    if (action === 'expand-senses') {
+        const target = document.getElementById(btn.dataset.target);
+        if (!target) return;
+        const willOpen = target.hidden;
+        target.hidden = !willOpen;
+        btn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+        btn.textContent = willOpen ? 'Show fewer senses' : `Show all ${btn.dataset.count} senses`;
+        return;
+    }
+    if (action === 'toggle-untranslated') {
+        const target = document.getElementById(btn.dataset.target);
+        if (!target) return;
+        const willShow = target.hidden;
+        target.hidden = !willShow;
+        btn.setAttribute('aria-expanded', willShow ? 'true' : 'false');
+        btn.textContent = willShow ? 'Hide untranslated example' : 'Show untranslated example';
+        return;
+    }
+    if (action === 'toggle-etym') {
+        const base = btn.dataset.target;
+        const shortP = document.getElementById(`${base}-short`);
+        const fullP = document.getElementById(`${base}-full`);
+        if (!shortP || !fullP) return;
+        const expanding = fullP.hidden;
+        shortP.hidden = expanding;
+        fullP.hidden = !expanding;
+        return;
+    }
+    if (action === 'play-infl') {
+        playAudioUrl(btn.dataset.url || null, { fallbackText: btn.dataset.word, lang: btn.dataset.lang || activeLang, btn });
+        return;
+    }
+    if (action === 'lookup-target') {
+        const w = btn.dataset.word;
+        if (!w) return;
+        if (langMode === 'en') setLangMode('auto', { persist: false });
+        searchInput.value = w;
+        syncClearButton();
+        doTargetSearch(getSlot(activeLang), w, { pushHistory: true });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+    }
+    if (action === 'switch-search-mode') {
+        const targetMode = btn.dataset.mode;
+        const q = searchInput.value.trim();
+        const slot = getSlot(activeLang);
+        if (targetMode === 'en') doEnSearch(slot, q, { pushHistory: true });
+        else doTargetSearch(slot, q, { pushHistory: true });
+        return;
+    }
+    if (action === 'select-gloss') {
+        resultEl._sentenceSelect?.(Number(btn.dataset.glossIdx), 0);
+        return;
+    }
+    if (action === 'pick-sentence-lemma') {
+        resultEl._sentenceSelect?.(Number(btn.dataset.glossIdx), Number(btn.dataset.lemmaIdx));
+    }
+});
+
+// Audio region popover selection & keyboard dismiss
+audioPopover.addEventListener('click', (e) => {
+    const opt = e.target.closest('.audio-opt');
+    if (!opt) return;
+    const meta = renderedEntries.get(opt.dataset.entryId);
+    if (!meta) return;
+    preferredRegionByLang[meta.lang] = opt.dataset.region;
+    try { localStorage.setItem(STORAGE.regions, JSON.stringify(preferredRegionByLang)); } catch (_) {}
+    const playBtn = resultEl.querySelector(`[data-action="play-entry"][data-entry-id="${CSS.escape(opt.dataset.entryId)}"]`);
+    closeAudioPopover({ restoreFocus: true });
+    playAudioUrl(opt.dataset.url, { fallbackText: meta.entry.word, lang: meta.lang, region: opt.dataset.region, btn: playBtn });
+});
+
+audioPopover.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+        e.preventDefault();
+        closeAudioPopover({ restoreFocus: true });
+    }
+});
+
+// Top utility bar & modal controls
 savedOpenBtn.addEventListener('click', () => {
     renderSavedModal();
-    openModal(savedModal);
+    openDialog(savedModal);
 });
 
 drillOpenBtn.addEventListener('click', () => openDrillModal());
-shortcutsOpenBtn.addEventListener('click', () => openModal(shortcutsModal));
+shortcutsOpenBtn.addEventListener('click', () => openDialog(shortcutsModal));
 
-exportAnkiBtn.addEventListener('click', downloadAnkiTsv);
-drillSavedBtn.addEventListener('click', () => openDrillModal('saved'));
+for (const d of [savedModal, drillModal, shortcutsModal]) {
+    d.addEventListener('click', (e) => {
+        if (e.target === d || e.target.closest('[data-close-modal]')) {
+            closeOpenDialogs();
+        }
+    });
+    d.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        closeOpenDialogs();
+    });
+}
 
 savedModalBody.addEventListener('click', (e) => {
-    const rem = e.target.closest('[data-saved-remove]');
-    if (rem) {
-        const w = rem.dataset.savedRemove.toLowerCase();
-        const l = rem.dataset.savedLang || 'fr';
-        savedWords = savedWords.filter(item => !((item.lang || 'fr') === l && item.word.toLowerCase() === w));
-        saveSavedWords();
-        renderSavedModal();
+    const rm = e.target.closest('[data-action="remove-saved"]');
+    if (rm) {
+        const idx = Number(rm.dataset.idx);
+        if (idx >= 0 && idx < savedWords.length) {
+            savedWords.splice(idx, 1);
+            savePersistedSaved();
+            renderSavedModal();
+            const nextBtn = savedModalBody.querySelector('.saved-item-btn') || savedModal.querySelector('[data-close-modal]');
+            nextBtn?.focus();
+        }
         return;
     }
-    const main = e.target.closest('[data-saved-lookup]');
-    if (main) {
-        const w = main.dataset.savedLookup;
-        const l = main.dataset.savedLang || 'fr';
-        closeAllModals();
+    const open = e.target.closest('[data-action="open-saved"]');
+    if (open) {
+        const w = open.dataset.word;
+        const l = open.dataset.lang;
+        closeOpenDialogs();
         if (l !== activeLang) {
-            switchDictionaryLanguage(l, { pushHistory: true, nextQuery: w, nextMode: 'auto' });
+            switchDictionaryLanguage(l, { pushHistory: true, nextQuery: w, nextMode: 'target' });
         } else {
-            search.value = w;
+            if (langMode === 'en') setLangMode('auto', { persist: false });
+            searchInput.value = w;
             syncClearButton();
-            doSearch(w, { pushHistory: true });
+            doTargetSearch(getSlot(activeLang), w, { pushHistory: true });
         }
     }
 });
 
-drillPoolPills.addEventListener('click', (e) => {
-    const pill = e.target.closest('[data-drill-pool]');
-    if (pill && !pill.disabled) {
-        drillState.pool = pill.dataset.drillPool;
-        renderDrillControls();
-        nextDrillQuestion();
-    }
+exportAnkiBtn.addEventListener('click', downloadAnkiTsv);
+drillSavedBtn.addEventListener('click', () => {
+    closeOpenDialogs();
+    openDrillModal('saved');
 });
 
-drillTensePills.addEventListener('click', (e) => {
-    const pill = e.target.closest('[data-drill-tense]');
-    if (pill) {
-        drillState.tense = pill.dataset.drillTense;
-        renderDrillControls();
-        nextDrillQuestion();
-    }
+drillPoolSelect.addEventListener('change', () => {
+    drillState.pool = drillPoolSelect.value;
+    nextDrillQuestion();
+});
+
+drillTenseSelect.addEventListener('change', () => {
+    drillState.tense = drillTenseSelect.value;
+    nextDrillQuestion();
+});
+
+drillVosotros.addEventListener('change', () => {
+    includeVosotros = drillVosotros.checked;
+    try { localStorage.setItem(STORAGE.vosotros, includeVosotros ? '1' : '0'); } catch (_) {}
+    nextDrillQuestion();
+});
+
+drillAccentsEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-accent-char]');
+    if (!btn || drillInput.disabled) return;
+    const ch = btn.dataset.accentChar;
+    const start = drillInput.selectionStart ?? drillInput.value.length;
+    const end = drillInput.selectionEnd ?? drillInput.value.length;
+    drillInput.value = drillInput.value.slice(0, start) + ch + drillInput.value.slice(end);
+    drillInput.focus();
+    drillInput.setSelectionRange(start + ch.length, start + ch.length);
 });
 
 drillSubmitBtn.addEventListener('click', checkDrillAnswer);
+
+// P1 fix: Skip after a correct answer does NOT zero streak!
 drillSkipBtn.addEventListener('click', () => {
-    drillState.streak = 0;
-    renderDrillControls();
+    if (!drillState.answered) {
+        drillState.streak = 0;
+        syncDrillChrome();
+    }
     nextDrillQuestion();
 });
+
+// P1 fix: See table exits EN mode cleanly and opens the verb's conjugation plate!
 drillInspectBtn.addEventListener('click', () => {
     if (!drillState.current) return;
     const verb = drillState.current.verb;
-    closeAllModals();
-    search.value = verb;
+    const targetForm = drillState.current.expected;
+    closeOpenDialogs();
+    if (langMode === 'en') setLangMode('auto', { persist: false });
+    searchInput.value = verb;
     syncClearButton();
-    doSearch(verb, { pushHistory: true });
-    const conjBtn = result.querySelector('[data-action="toggle-conjugation"]');
-    if (conjBtn) conjBtn.click();
+    doTargetSearch(getSlot(activeLang), verb, { pushHistory: true });
+    const conjItem = resultEl.querySelector('.disclosure-item[data-disclosure="conj"]');
+    if (conjItem) {
+        const meta = renderedEntries.get(conjItem.dataset.entryId);
+        if (meta) meta.matchedForm = targetForm;
+        conjItem.classList.add('is-open');
+        conjItem.querySelector('.disclosure-trigger')?.setAttribute('aria-expanded', 'true');
+        mountConjugationForItem(conjItem);
+        conjItem.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
 });
+
 drillInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
         e.preventDefault();
@@ -3578,95 +3320,95 @@ drillInput.addEventListener('keydown', (e) => {
     }
 });
 
-document.addEventListener('click', (e) => {
-    const closeBtn = e.target.closest('[data-close-modal]');
-    if (closeBtn) { closeAllModals(); return; }
-    if (e.target.classList.contains('modal-backdrop')) { closeAllModals(); return; }
-    if (!e.target.closest('.input-wrapper')) hideSuggestions();
-});
-
+// Global shortcuts (respecting inputs & open dialogs)
 document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-        hideConjTooltip();
-        if (anyModalOpen()) { closeAllModals(); return; }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyM' || e.key === 'm' || e.key === 'M')) {
+        e.preventDefault();
+        cycleLangMode();
+        return;
     }
-
-    const activeTag = document.activeElement?.tagName;
-    const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || document.activeElement?.isContentEditable;
-    if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
+    const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+    const anyDialog = savedModal.open || drillModal.open || shortcutsModal.open;
+    if (inField || anyDialog || e.ctrlKey || e.metaKey || e.altKey) return;
 
     if (e.key === '/') {
         e.preventDefault();
-        closeAllModals();
-        search.focus();
-        search.select();
+        searchInput.focus();
+        searchInput.select();
     } else if (e.key === '?') {
         e.preventDefault();
-        if (shortcutsModal.classList.contains('open')) closeAllModals();
-        else openModal(shortcutsModal);
-    } else if (!anyModalOpen() && e.key === 'c') {
-        const conjBtn = result.querySelector('[data-action="toggle-conjugation"]');
+        openDialog(shortcutsModal);
+    } else if (e.key === 's') {
+        const star = resultEl.querySelector('[data-action="toggle-star"]');
+        if (star) { e.preventDefault(); star.click(); }
+    } else if (e.key === 'c') {
+        const conjBtn = resultEl.querySelector('.disclosure-item[data-disclosure="conj"] .disclosure-trigger');
         if (conjBtn) { e.preventDefault(); conjBtn.click(); }
-    } else if (!anyModalOpen() && e.key === 'a') {
-        const audioBtn = result.querySelector('[data-action="play-audio"], [data-action="speak-tts"]');
-        if (audioBtn) { e.preventDefault(); audioBtn.click(); }
-    } else if (!anyModalOpen() && e.key === 's') {
-        const starBtn = result.querySelector('[data-action="toggle-star"]');
-        if (starBtn) { e.preventDefault(); starBtn.click(); }
+    } else if (e.key === 'd') {
+        e.preventDefault();
+        openDrillModal();
+    }
+});
+
+document.addEventListener('click', (e) => {
+    if (!audioPopover.hidden && !audioPopover.contains(e.target) && !e.target.closest('[data-action="open-audio-menu"]')) {
+        closeAudioPopover();
+    }
+    if (currentSuggestions.length && !searchContainer.contains(e.target)) {
+        hideSuggestions();
     }
 });
 
 window.addEventListener('popstate', () => {
-    const params = new URLSearchParams(window.location.search);
-    const lParam = params.get('l');
-    const langParam = params.get('lang');
-    const qParam = params.get('q') || '';
-    const targetDictLang = (lParam === 'es' || (!lParam && langParam === 'es')) ? 'es' : 'fr';
-    const nextMode = langParam === 'en' ? 'en' : (langParam === 'fr' || langParam === 'es' || langParam === 'target') ? 'target' : 'auto';
-    switchDictionaryLanguage(targetDictLang, { pushHistory: false, nextQuery: qParam, nextMode });
+    if (savedModal.open || drillModal.open || shortcutsModal.open) {
+        closeOpenDialogs({ fromPopstate: true });
+        return;
+    }
+    const { dictLang, query, mode } = parseUrlParams();
+    const nextLang = dictLang || 'fr';
+    const nextMode = mode || 'auto';
+    switchDictionaryLanguage(nextLang, { pushHistory: false, nextQuery: query, nextMode, persistLang: false });
 });
 
 // --- Boot ---
-loadPersistedState();
-(function initFromUrl() {
-    const params = new URLSearchParams(window.location.search);
-    const lParam = params.get('l');
-    const langParam = params.get('lang');
-    const qParam = params.get('q') || '';
 
-    let savedDictLang = 'fr';
-    try {
-        const stored = localStorage.getItem(STORAGE_DICT_LANG);
-        if (stored === 'es' || stored === 'fr') savedDictLang = stored;
-    } catch (_) {}
+function boot() {
+    loadPersistedState();
+    syncSavedBadge();
 
-    if (lParam === 'es' || (!lParam && langParam === 'es')) activeLang = 'es';
-    else if (lParam === 'fr') activeLang = 'fr';
-    else activeLang = savedDictLang;
-
-    if (langParam === 'en' || langParam === 'fr' || langParam === 'es' || langParam === 'target' || langParam === 'auto') {
-        setLangMode(langParam);
-    } else {
-        try {
-            const saved = localStorage.getItem(STORAGE_LANG);
-            setLangMode(saved || 'auto');
-        } catch (_) {
-            setLangMode('auto');
-        }
-    }
+    const urlParams = parseUrlParams();
+    if (urlParams.dictLang) activeLang = urlParams.dictLang;
+    // P2 fix: shared ?lang=en URL does NOT overwrite persisted localStorage mode!
+    if (urlParams.mode) langMode = urlParams.mode;
 
     syncSwitcherUi();
-    renderRecentBar();
-    if (qParam) {
-        search.value = qParam;
-        syncClearButton();
-    }
-})();
+    syncModeUi({ persist: false });
+    renderHomeHelpers();
 
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-    window.addEventListener('load', () => {
+    if (urlParams.query) {
+        searchInput.value = urlParams.query;
+        syncClearButton();
+        searchContainer.classList.add('has-results');
+    }
+
+    if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('./sw.js').catch(() => {});
-    });
+    }
+
+    ensureLangLoaded(activeLang).catch(() => {});
 }
 
-ensureLangLoaded(activeLang);
+// Expose read-only diagnostics for E2E verification harness
+window.__instantdict = {
+    get activeLang() { return activeLang; },
+    get langMode() { return langMode; },
+    get langCache() { return langCache; },
+    get savedWords() { return savedWords; },
+    get drillState() { return drillState; },
+    setLangMode,
+    switchDictionaryLanguage,
+    buildAnkiTsv,
+    runQuery,
+};
+
+boot();

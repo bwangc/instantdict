@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
-Build English → Target Language reverse index from dictionary (supports fr, es, etc.).
+Build English -> Target Language reverse index from dictionary (supports fr, es, etc.).
 
-Prioritizes:
-1. Single-word entries over phrases
-2. Glosses that start with the English word
-3. Common/frequent words (using frequency list)
+Pipeline Truth Contract v2:
+- Symmetrical FR & ES scoring (interjections, per-sense vulgar demotion, regional/slang penalties)
+- Clean 3-4 word lexical phrase support (pomme de terre, s'il vous plaît, fin de semana)
+- Smooth frequency bonus across the full 1..10,000 range
+- Diacritic/apostrophe/hyphen-safe English word extraction
+- Unified frequency loading (first occurrence, NFC, oe->œ ONLY for fr)
+- Reads data/<lang>-dict.json directly (fallback web/data/<lang>-dict.json.gz)
 
 Usage:
     python build_en_fr_index.py          # defaults to fr
@@ -14,11 +17,12 @@ Usage:
 """
 
 import argparse
-import json
 import gzip
+import json
 import re
-from pathlib import Path
+import unicodedata
 from collections import defaultdict
+from pathlib import Path
 
 FREQ_FILES = {
     'fr': 'french_10k_cleaned.tsv',
@@ -28,41 +32,41 @@ FREQ_FILES = {
 # English queries whose canonical translation is an interjection (do not penalize pos=='intj')
 INTERJECTION_QUERIES = {
     'hello', 'hi', 'hey', 'goodbye', 'bye', 'farewell', 'please',
-    'thanks', 'thank', 'sorry', 'yes', 'no', 'welcome', 'cheers',
-    'bravo', 'ouch', 'wow',
+    'thanks', 'thank', 'sorry', 'pardon', 'excuse', 'yes', 'no',
+    'welcome', 'cheers', 'bravo', 'ouch', 'wow',
 }
 
-# Narrow regional/dialect tags in Spanish Wiktionary; mildly penalized so pan-Spanish words rank #1
-ES_NARROW_REGION_TAGS = {
+# Narrow regional/dialect tags; mildly penalized so standard translations rank #1
+NARROW_REGION_TAGS = {
     'Argentina', 'Bolivia', 'Chile', 'Colombia', 'Costa-Rica', 'Cuba',
     'Dominican-Republic', 'Ecuador', 'El-Salvador', 'Guatemala', 'Honduras',
     'Mexico', 'Nicaragua', 'Panama', 'Paraguay', 'Peru', 'Philippines',
     'Puerto-Rico', 'Rioplatense', 'Spain', 'Uruguay', 'Venezuela',
     'Andalusia', 'Canary-Islands', 'Caribbean', 'Central-America',
+    'Quebec', 'Québec', 'Canada', 'Belgium', 'Switzerland', 'Africa',
+    'Acadia', 'Antilles', 'Reunion', 'Réunion', 'regional', 'dialectal',
 }
 
 # Tags that indicate vulgar/offensive content in dictionary entries
 # Note: 'derogatory' is too broad (638 words including bled, bœuf, aboyer)
 VULGAR_TAGS = {'vulgar', 'offensive', 'slur', 'ethnic'}
 
-# English vulgar words that unlock vulgar French results
-# If someone searches these, they want the vulgar translations
+# Unambiguously vulgar/explicit English queries that unlock vulgar target-language results.
+# Everyday polysemous words (screw, balls, jerk, bum, cock, butt) are intentionally EXCLUDED
+# so clean primary translations (vis/visser, balle/pelota, etc.) always rank above vulgar slang.
 VULGAR_ENGLISH = {
-    # Direct vulgar words
     'fuck', 'fucking', 'fucked', 'fucker', 'shit', 'shitty', 'bullshit',
     'ass', 'asshole', 'arse', 'arsehole', 'bitch', 'whore', 'slut', 'cunt',
-    'cock', 'dick', 'piss', 'pissed', 'bastard', 'damn', 'damned',
-    'crap', 'crappy', 'screw', 'screwed', 'balls', 'butt', 'butthole',
-    # Body parts (vulgar context)
+    'dick', 'piss', 'pissed', 'bastard', 'damn', 'damned',
+    'crap', 'crappy', 'butthole', 'blowjob',
+    # Explicit anatomy / sexual / excretory terms
     'penis', 'vagina', 'testicle', 'testicles', 'anus',
-    # Related words
     'prostitute', 'brothel', 'whorehouse', 'pimp',
     'defecate', 'urinate', 'fart', 'cum', 'ejaculate',
-    'bugger', 'bum', 'turd', 'prick', 'jerk',
+    'bugger', 'turd', 'prick',
 }
 
 # English words that commonly appear in explanatory gloss text but aren't translations
-# These get false matches from phrases like "but did not", "whether by", "is used when"
 ENGLISH_STOPWORDS = {
     # Articles and determiners
     'a', 'an', 'the', 'this', 'that', 'these', 'those',
@@ -73,54 +77,67 @@ ENGLISH_STOPWORDS = {
     # Conjunctions
     'and', 'or', 'but', 'if', 'than', 'as', 'so', 'yet', 'nor',
     'whether', 'either', 'neither', 'both',
-    # Pronouns (but keep who→qui, what→quoi, which→lequel)
+    # Pronouns (keep who->qui, what->quoi, which->lequel)
     'it', 'its', 'he', 'she', 'they', 'we',
-    # Auxiliary/modal verbs - conjugated forms are noise, but keep base forms
-    # (people search "be" for être, "have" for avoir, "do" for faire)
-    'is', 'are', 'was', 'were', 'been', 'being',  # but keep 'be'
-    'has', 'had', 'having',  # but keep 'have'
-    'does', 'did', 'doing', 'done',  # but keep 'do'
+    # Auxiliary/modal verbs (keep base forms: be, have, do)
+    'is', 'are', 'was', 'were', 'been', 'being',
+    'has', 'had', 'having',
+    'does', 'did', 'doing', 'done',
     'will', 'would', 'shall', 'should', 'may', 'might', 'must', 'can', 'could',
-    # Common adverbs in explanations (but keep 'always'→toujours, 'never'→jamais)
+    # Common explanatory adverbs (keep always, never)
     'not', 'also', 'often', 'usually', 'especially', 'particularly',
     'generally', 'typically', 'sometimes',
     # Other noise words
     'such', 'some', 'any', 'each', 'every', 'other', 'another',
-    'up', 'out', 'off',  # phrasal verb particles
+    'up', 'out', 'off',
 }
 
-def extract_english_words(gloss, split_slash=False):
-    """Extract meaningful English words from a gloss."""
+FR_ELISION_PREFIX_RE = re.compile(r"^(?:l|d|j|qu|n|s|m|t|c)['’](.+)$", re.IGNORECASE)
+
+
+def fold_english_text(text: str) -> str:
+    """Fold Unicode diacritics cleanly (café -> cafe, naïve -> naive) and normalize quotes/dashes."""
+    decomposed = unicodedata.normalize('NFD', text)
+    ascii_folded = ''.join(ch for ch in decomposed if unicodedata.category(ch) != 'Mn')
+    ascii_folded = ascii_folded.replace('’', "'").replace('‘', "'").replace('–', '-').replace('—', '-')
+    return ascii_folded
+
+
+def extract_english_words(gloss: str) -> list:
+    """Extract meaningful English words from a gloss without mangling accents, apostrophes, or hyphens."""
     # Remove parenthetical content like "(something)"
     gloss_clean = re.sub(r'\([^)]*\)', '', gloss)
-    # Remove quotes
-    gloss_clean = re.sub(r'["\']', '', gloss_clean)
-    # Split on common delimiters
-    gloss_clean = re.sub(r'[,;:/]' if split_slash else r'[,;:]', ' ', gloss_clean)
+    gloss_clean = fold_english_text(gloss_clean)
+    # Remove double quotes (keep internal single apostrophes like o'clock)
+    gloss_clean = re.sub(r'["“”]', ' ', gloss_clean)
+    # Split on common delimiters (always split slash for both FR and ES: grey/gray, mould/mold)
+    gloss_clean = re.sub(r'[,;:/]', ' ', gloss_clean)
 
     gloss_words = gloss_clean.split()
 
     words = []
-    for i, word in enumerate(gloss_words):
-        original_word = word  # Keep case for proper noun check
-        word = word.lower()
-        # Skip very short words
-        if len(word) < 2:
+    for raw_tok in gloss_words:
+        original_tok = raw_tok.strip("'")
+        # Strip outer non-letters while preserving internal apostrophes/hyphens (o'clock, ice-cream)
+        tok = re.sub(r'^[^a-zA-Z]+|[^a-zA-Z]+$', '', original_tok)
+        if not tok:
             continue
-        # Clean punctuation
-        word = re.sub(r'[^a-z]', '', word)
-        # Skip stopwords UNLESS it's a capitalized proper noun (e.g., "May" the month)
-        # Detect proper nouns: capitalized AND either alone or all other words are lowercase
         is_proper_noun = (
-            original_word and
-            original_word[0].isupper() and
-            len(gloss_words) == 1  # Single-word gloss like "May"
+            tok[0].isupper()
+            and len(gloss_words) == 1  # Single-word gloss like "May"
         )
+        word = tok.lower()
+        # Strip trailing possessive 's (e.g. "someone's" -> "someone")
+        if word.endswith("'s") and len(word) > 3:
+            word = word[:-2]
+        # Skip invalid punctuation sequences or very short words
+        if len(word) < 2 or not re.fullmatch(r"[a-z]+(?:['-][a-z]+)*", word):
+            continue
         if word in ENGLISH_STOPWORDS and not is_proper_noun:
             continue
-        if len(word) >= 2:
-            words.append(word)
+        words.append(word)
     return words
+
 
 # Common English synonyms - bidirectional mapping
 SYNONYM_GROUPS = [
@@ -187,6 +204,7 @@ SYNONYM_GROUPS = [
     ('room', 'chamber'),
 ]
 
+
 def build_synonym_map():
     """Build bidirectional synonym lookup."""
     syn_map = {}
@@ -195,10 +213,12 @@ def build_synonym_map():
             syn_map[word] = set(group) - {word}
     return syn_map
 
+
 SYNONYMS = build_synonym_map()
 
-def load_frequency_ranks(base_dir, lang_code='fr'):
-    """Load word frequency ranks (lower = more common)."""
+
+def load_frequency_ranks(base_dir: Path, lang_code: str = 'fr') -> dict:
+    """Load 1-based word frequency ranks (first occurrence wins, NFC, oe->œ ONLY for fr)."""
     freq_name = FREQ_FILES.get(lang_code, f'{lang_code}_10k_cleaned.tsv')
     freq_path = base_dir / freq_name
     if not freq_path.exists():
@@ -206,94 +226,135 @@ def load_frequency_ranks(base_dir, lang_code='fr'):
 
     ranks = {}
     with open(freq_path, 'r', encoding='utf-8') as f:
-        next(f)  # Skip header
-        for i, line in enumerate(f):
+        next(f, None)  # Skip header
+        for i, line in enumerate(f, start=1):
             parts = line.strip().split('\t')
             if len(parts) >= 2:
-                word = parts[1].lower()
-                ranks[word] = i
-                # Also add œ/oe variants for French (freq list uses oe, dict uses œ)
+                word = unicodedata.normalize('NFC', parts[1]).lower()
+                if word not in ranks:
+                    ranks[word] = i
                 if lang_code == 'fr' and 'oe' in word:
-                    ranks[word.replace('oe', 'œ')] = i
+                    lig = word.replace('oe', 'œ')
+                    if lig not in ranks:
+                        ranks[lig] = i
     return ranks
+
+
+def compute_phrase_freq_bonus(phrase: str, freq_ranks: dict, lang_code: str) -> int:
+    """Modest familiarity bonus for lexical multi-word phrases composed of common words (e.g. pomme de terre, s'il vous plaît)."""
+    tokens = phrase.split()
+    matched_ranks = []
+    for tok in tokens:
+        t = tok.lower()
+        if t in freq_ranks:
+            matched_ranks.append(freq_ranks[t])
+        elif lang_code == 'fr':
+            m = FR_ELISION_PREFIX_RE.match(t)
+            if m and m.group(1) in freq_ranks:
+                matched_ranks.append(freq_ranks[m.group(1)])
+    if len(matched_ranks) < max(2, (len(tokens) + 1) // 2):
+        return 0
+    avg_rank = sum(matched_ranks) / len(matched_ranks)
+    return max(0, round(130 * (1 - avg_rank / 10000)))
+
+
+def load_dictionary(base_dir: Path, lang_code: str) -> dict:
+    """Read dictionary directly from data/<lang>-dict.json, falling back to web/data/<lang>-dict.json.gz."""
+    raw_json_path = base_dir / f'data/{lang_code}-dict.json'
+    if raw_json_path.exists():
+        print(f"Loading dictionary from {raw_json_path.relative_to(base_dir)}...")
+        with open(raw_json_path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    gz_path = base_dir / f'web/data/{lang_code}-dict.json.gz'
+    print(f"Loading dictionary from {gz_path.relative_to(base_dir)}...")
+    with gzip.open(gz_path, 'rt', encoding='utf-8') as f:
+        return json.load(f)
+
 
 def main(lang_code='fr'):
     base_dir = Path(__file__).parent.parent
 
-    # Load frequency list for scoring
     print(f"Loading frequency list for '{lang_code}'...")
     freq_ranks = load_frequency_ranks(base_dir, lang_code)
     print(f"  Loaded {len(freq_ranks)} frequency ranks")
 
-    # Load full dictionary
-    dict_path = base_dir / f'web/data/{lang_code}-dict.json.gz'
-    print(f"Loading dictionary from {dict_path.name}...")
-    with gzip.open(dict_path, 'rt', encoding='utf-8') as f:
-        full_dict = json.load(f)
+    full_dict = load_dictionary(base_dir, lang_code)
 
-    # Build set of vulgar words from dictionary tags
-    print("Identifying vulgar words from tags...")
-    vulgar_french = set()
-    for fr_word, entries in full_dict['words'].items():
-        if lang_code == 'es':
-            # In Spanish, everyday words (ir, dar, madre, negro, gato, leche, huevo, ocho)
-            # carry secondary slang senses tagged vulgar. Filter vulgar senses per-sense below,
-            # and only mark a word globally vulgar if all its senses are vulgar or it has no
-            # clean primary entry (e.g., mierda, puta, joder, cagar, culo, coño, cabrón).
-            all_senses = [s for e in entries for s in e.get('senses', [])]
-            has_clean_entry = any(
-                e.get('senses') and not (set(e['senses'][0].get('tags', [])) & VULGAR_TAGS)
-                for e in entries
-            )
-            if all_senses and (
-                all(set(s.get('tags', [])) & VULGAR_TAGS for s in all_senses)
-                or not has_clean_entry
-            ):
-                vulgar_french.add(fr_word)
-        else:
-            for entry in entries:
-                # Check entry-level tags
-                entry_tags = set(entry.get('tags', []))
-                if entry_tags & VULGAR_TAGS:
-                    vulgar_french.add(fr_word)
-                    break
-                # Check sense-level tags
-                for sense in entry.get('senses', []):
-                    sense_tags = set(sense.get('tags', []))
-                    if sense_tags & VULGAR_TAGS:
-                        vulgar_french.add(fr_word)
-                        break
-    print(f"  Found {len(vulgar_french)} vulgar/offensive words")
+    # Identify strictly vulgar words symmetrically for BOTH FR and ES:
+    # everyday words with clean primary senses (queue, moule, pipe, baiser, ir, dar, madre, gato, leche)
+    # stay clean for their non-vulgar senses while their vulgar senses are filtered per-sense below.
+    print("Identifying strictly vulgar words from tags...")
+    vulgar_words = set()
+    for target_word, entries in full_dict['words'].items():
+        all_senses = [s for e in entries for s in e.get('senses', [])]
+        has_clean_entry = any(
+            e.get('senses') and not (set(e['senses'][0].get('tags', [])) & VULGAR_TAGS)
+            for e in entries
+        )
+        if all_senses and (
+            all(set(s.get('tags', [])) & VULGAR_TAGS for s in all_senses)
+            or not has_clean_entry
+        ):
+            vulgar_words.add(target_word)
+    print(f"  Found {len(vulgar_words)} strictly vulgar/offensive words")
 
     # Pre-compute dominant POS for each word
-    # e.g., "sortir" is mostly a verb (2 entries) vs noun (1 entry)
     print("Computing dominant POS...")
     dominant_pos = {}
-    for fr_word, entries in full_dict['words'].items():
+    for target_word, entries in full_dict['words'].items():
         pos_counts = {}
         for entry in entries:
             pos = entry.get('pos', '')
             pos_counts[pos] = pos_counts.get(pos, 0) + 1
         if pos_counts:
-            # Find the most common POS
             max_pos = max(pos_counts, key=pos_counts.get)
             max_count = pos_counts[max_pos]
-            # Only mark as dominant if it has more entries than others
             if max_count > 1 or len(pos_counts) == 1:
-                dominant_pos[fr_word] = max_pos
+                dominant_pos[target_word] = max_pos
 
-    # Build reverse index with scoring
-    # Structure: english_word -> [(french_word, score), ...]
     print("Building reverse index...")
-    en_to_fr = defaultdict(list)
+    en_to_target = defaultdict(list)
 
-    for fr_word, entries in full_dict['words'].items():
-        # Skip multi-word French entries (phrases) - allow up to 2 words for phrasal verbs
-        word_count = len(fr_word.split())
-        if word_count > 2:
+    phrasal_particles_set = {
+        'oneself', 'yourself', 'himself', 'herself', 'itself', 'ourselves', 'themselves',
+        'out', 'up', 'down', 'in', 'off', 'on', 'away', 'back', 'over', 'around', 'about', 'through',
+    }
+    parens_re = re.compile(r'\([^)]*\)')
+    parens_space_re = re.compile(r'\s*\([^)]*\)')
+    seg_split_re = re.compile(r'[,;/]')
+    special_paren_re = re.compile(
+        r'\([^)]*\b(?:when|especially|specifically|formal|informal|phone|slang|again|back)\b[^)]*\)'
+    )
+    alt_delim_re = re.compile(r'(?:;|/|,\s+(?=to\s))')
+    term_delims = frozenset(',;: (/')
+
+    def matches_segment_head(seg: str, word: str) -> bool:
+        """True if segment starts with exact complete word `word` or `to word`."""
+        s = seg.lstrip()
+        if s.startswith('to '):
+            s = s[3:]
+        if not s.startswith(word):
+            return False
+        end = len(word)
+        return end == len(s) or s[end] in term_delims
+
+    compound_suffixes = {
+        'sign', 'mark', 'board', 'line', 'light', 'engine', 'bottle',
+        'machine', 'box', 'man', 'woman', 'house', 'room', 'car', 'boat',
+        'plane', 'train', 'station', 'shop', 'store', 'office', 'school',
+        'chocolate', 'coffee', 'tea', 'water', 'juice', 'wine', 'beer',
+        'milk', 'cake', 'pie', 'cream', 'sauce', 'soup', 'salad', 'bread',
+        'wave', 'storm', 'day', 'night', 'time', 'year', 'week', 'month',
+        'war', 'game', 'show', 'film', 'movie', 'book', 'story', 'song',
+    }
+    elaboration_words = ('to', 'of', 'and', 'or', 'in', 'for', 'as', 'that', 'which', 'with')
+
+    for target_word, entries in full_dict['words'].items():
+        # Allow up to 4 words so core lexical phrases (pomme de terre, s'il vous plaît, fin de semana) are indexed
+        word_count = len(target_word.split())
+        if word_count > 4:
             continue
-        # Skip entries with special characters (likely junk)
-        if any(c in fr_word for c in ['/', '(', ')']):
+        if any(c in target_word for c in ('/', '(', ')')):
             continue
 
         for entry in entries:
@@ -304,247 +365,193 @@ def main(lang_code='fr'):
                 if not gloss:
                     continue
 
-                # Extract English words
+                # Skip verbose descriptive glosses for 3-4 word phrases
+                if word_count >= 3 and len(gloss) > 50 and ';' not in gloss and ',' not in gloss[:30]:
+                    continue
+
                 sense_tags_set = set(sense.get('tags', []))
                 is_vulgar_sense = bool(sense_tags_set & VULGAR_TAGS)
-                en_words = extract_english_words(gloss, split_slash=(lang_code == 'es'))
-                gloss_lower = gloss.lower()
+                en_words = extract_english_words(gloss)
+                if not en_words:
+                    continue
+                gloss_folded_lower = fold_english_text(gloss).lower()
+                gloss_no_parens = parens_re.sub('', gloss)
+                paren_match = bool(special_paren_re.search(gloss_folded_lower))
+                first_segment = seg_split_re.split(parens_space_re.sub('', gloss_folded_lower), 1)[0].strip()
+                segment_words = first_segment.split()
+                if len(segment_words) >= 3 and segment_words[0] == 'to':
+                    segment_words = segment_words[1:]
+                is_abbr_gloss = gloss_folded_lower.startswith('short for ')
+                gloss_tokens_raw = gloss_folded_lower.split()
+                alt_segments = alt_delim_re.split(gloss_folded_lower)[1:]
+                first_orig_word = gloss.split()[0] if gloss else ''
+                is_multiword_desc_cap = (
+                    word_count > 1 and bool(first_orig_word)
+                    and first_orig_word[0].isupper() and first_orig_word.lower() != 'i'
+                )
+                is_multiword_long = word_count > 1 and len(gloss) > 50 and ';' not in gloss and ',' not in gloss[:30]
 
                 for i, en_word in enumerate(en_words):
-                    # Also add synonyms of this word with a penalty
-                    words_to_index = [(en_word, 0)]  # (word, penalty)
+                    words_to_index = [(en_word, 0)]
                     if en_word in SYNONYMS:
                         for syn in SYNONYMS[en_word]:
-                            words_to_index.append((syn, 80))  # Penalty for synonym match
+                            words_to_index.append((syn, 80))
 
-                    for index_word, syn_penalty in words_to_index:
-                        # For Spanish, filter vulgar senses per-sense so secondary slang senses
-                        # don't pollute non-vulgar queries while clean primary senses stay intact.
-                        if lang_code == 'es' and is_vulgar_sense and index_word not in VULGAR_ENGLISH:
+                    # Check phrasal verb / phrasal adj / gerund exclusions in O(1)
+                    is_excluded = is_abbr_gloss
+                    if not is_excluded and len(gloss_tokens_raw) >= 2:
+                        if gloss_tokens_raw[0] == 'to' and len(gloss_tokens_raw) >= 3 and gloss_tokens_raw[1] == en_word:
+                            raw_nxt = gloss_tokens_raw[2]
+                            if not raw_nxt.startswith('('):
+                                nxt = raw_nxt.rstrip(',;:.)')
+                                nxt2 = (nxt + ' ' + gloss_tokens_raw[3].rstrip(',;:.)')) if len(gloss_tokens_raw) >= 4 else ''
+                                if (nxt in phrasal_particles_set
+                                        or nxt2 in ('each other', 'one another')
+                                        or (nxt.isalpha() and len(nxt) > 4 and nxt.endswith('ing')
+                                            and nxt not in ('something', 'anything', 'nothing', 'everything', 'thing'))):
+                                    is_excluded = True
+                        elif gloss_tokens_raw[0] == en_word:
+                            raw_nxt = gloss_tokens_raw[1]
+                            if not raw_nxt.startswith('('):
+                                nxt = raw_nxt.rstrip(',;:.)')
+                                nxt2 = (nxt + ' ' + gloss_tokens_raw[2].rstrip(',;:.)')) if len(gloss_tokens_raw) >= 3 else ''
+                                if nxt in phrasal_particles_set or nxt2 in ('each other', 'one another'):
+                                    is_excluded = True
+
+                    is_start_match = not is_excluded and matches_segment_head(gloss_folded_lower, en_word)
+                    is_alt_match = any(matches_segment_head(seg, en_word) for seg in alt_segments)
+
+                    if is_start_match and (is_multiword_desc_cap or is_multiword_long):
+                        is_start_match = False
+
+                    # For 3-4 word phrases, ONLY index clean direct start/alt translations (no stray words)
+                    if word_count >= 3 and not (is_start_match or is_alt_match):
+                        continue
+
+                    # Compound phrase check in first segment (e.g. "salty dog", "potato peeler")
+                    is_compound_modifier = (
+                        len(segment_words) >= 2
+                        and segment_words[0] == en_word
+                        and segment_words[1] not in elaboration_words
+                    )
+                    if is_compound_modifier:
+                        is_start_match = False
+                        if word_count >= 3 and not is_alt_match:
                             continue
 
-                        # Calculate relevance score
-                        score = -syn_penalty  # Start with synonym penalty (0 for direct match)
+                    for index_word, syn_penalty in words_to_index:
+                        # Per-sense vulgar filtering symmetrically for BOTH FR and ES:
+                        # never let vulgar senses pollute non-vulgar English queries!
+                        if is_vulgar_sense and index_word not in VULGAR_ENGLISH:
+                            continue
 
-                        # PENALTY for interjections (less useful as translations)
-                        # e.g., "stop!" for "stop" should prefer "arrêter"
-                        if pos == 'intj':
-                            if not (lang_code == 'es' and index_word in INTERJECTION_QUERIES):
-                                score -= 150
+                        score = -syn_penalty
 
-                        # For Spanish, mildly penalize slang/colloquial and narrow single-region
-                        # senses so standard pan-Spanish translations rank #1
-                        if lang_code == 'es':
-                            if sense_tags_set & {'slang', 'colloquial', 'informal'}:
-                                score -= 80
-                            if sense_tags_set & ES_NARROW_REGION_TAGS:
-                                score -= 40
+                        # Symmetrical interjection handling for FR & ES:
+                        # only penalize noise interjections, NOT lexical interjections (merci, bonjour, gracias, hola)
+                        if pos == 'intj' and index_word not in INTERJECTION_QUERIES:
+                            score -= 150
 
-                        # PENALTY for proper nouns (POS='name')
-                        # These are place names like "Amour" (Amur River) whose glosses
-                        # contain common words like "river", "ocean", "country" etc.
+                        # Symmetrical slang/colloquial and narrow-regional penalties for FR & ES
+                        if sense_tags_set & {'slang', 'colloquial', 'informal'}:
+                            score -= 80
+                        if sense_tags_set & NARROW_REGION_TAGS:
+                            score -= 40
+
+                        # Proper nouns penalty
                         if pos == 'name':
                             score -= 200
 
-                        # PENALTY for minor POS usage
-                        # e.g., "sortir" is mostly a verb, so penalize the noun sense
-                        if fr_word in dominant_pos and pos != dominant_pos[fr_word]:
-                            score -= 100  # Minor POS penalty
+                        # Minor POS penalty
+                        if target_word in dominant_pos and pos != dominant_pos[target_word]:
+                            score -= 100
 
-                        # PENALTY for loan words (French word same as English query)
-                        # But only if not a common French word (in frequency list)
-                        # This penalizes "stop", "bicycle" etc. while allowing "fruit", "table"
-                        if fr_word.lower() == index_word.lower():
-                            if fr_word not in freq_ranks:
-                                score -= 100  # Uncommon loan word
-                            # Common words like "fruit", "table" get no penalty
+                        # Uncommon loanword penalty
+                        if target_word.lower() == index_word.lower() and target_word not in freq_ranks:
+                            score -= 100
 
-                        # BIG bonus for frequency (most important factor)
-                        # Top 1000 words get 200+ points, top 10k get 100+ points
-                        if fr_word in freq_ranks:
-                            rank = freq_ranks[fr_word]
-                            score += max(0, 300 - rank // 10)
+                        # Smooth frequency bonus across the full 1..10,000 range
+                        if target_word in freq_ranks:
+                            rank = freq_ranks[target_word]
+                            score += max(0, round(300 * (1 - rank / 10000)))
+                        elif word_count >= 2 and (is_start_match or is_alt_match) and syn_penalty == 0:
+                            score += compute_phrase_freq_bonus(target_word, freq_ranks, lang_code)
 
-                        # Bonus for being first extracted word in gloss
+                        # First extracted word bonus
                         if i == 0:
                             score += 50
 
-                        # Bonus for being at the start of gloss (must be complete word)
-                        # Match "to speak" but not "to speaker" or "to see oneself"
-                        # Use en_word (the word actually in gloss) for pattern matching
-                        start_patterns = [
-                            f'^{en_word}[,;: (]',     # "speak, talk" or "speak (verb)"
-                            f'^{en_word}$',            # just "speak"
-                            f'^to {en_word}[,;: (]',  # "to speak, talk" or "to see (visually)"
-                            f'^to {en_word}$',         # just "to speak"
-                        ]
-                        # Also match after semicolon (and / or ", to " for Spanish):
-                        # e.g. "to purchase; buy", "grey / gray", "to say, to tell"
-                        alt_patterns = [
-                            f'; {en_word}[,;: (]',    # "; buy, purchase"
-                            f'; {en_word}$',           # "; buy"
-                            f'; to {en_word}[,;: (]', # "; to buy, purchase"
-                            f'; to {en_word}$',        # "; to buy"
-                        ]
-                        if lang_code == 'es':
-                            alt_patterns.extend([
-                                f'/ {en_word}[,;: (/]',
-                                f'/ {en_word}$',
-                                f', to {en_word}[,;: (]',
-                                f', to {en_word}$',
-                            ])
-                        # Exclude reflexive patterns, phrasal verbs, and verb+gerund
-                        # "to see oneself", "to find out", "to give up", "to find each other", "to stop carrying" etc.
-                        phrasal_particles = r'(oneself|yourself|himself|herself|itself|ourselves|themselves|each other|one another|out|up|down|in|off|on|away|back|over|around|about|through)'
-                        phrasal_verb = re.match(f'^to {en_word} {phrasal_particles}\\b', gloss_lower)
-                        # Also catch adjective/noun phrasal forms: "cut out", "mixed up"
-                        phrasal_adj = re.match(f'^{en_word} {phrasal_particles}\\b', gloss_lower)
-                        gerund = re.match(f'^to {en_word} \\w+ing\\b', gloss_lower)
-                        # Catch "short for X" abbreviation patterns
-                        abbreviation = re.match(f'^short for ', gloss_lower)
-
-                        is_excluded = bool(phrasal_verb or phrasal_adj or gerund or abbreviation)
-                        is_start_match = not is_excluded and any(re.match(p, gloss_lower) for p in start_patterns)
-                        is_alt_match = any(re.search(p, gloss_lower) for p in alt_patterns)
-
-                        # For multi-word French phrases, be stricter about start matches
-                        # Glosses like "Used to introduce..." or "Eventually safe from..."
-                        # are descriptions, not translations
-                        if word_count > 1 and is_start_match:
-                            # Check if original gloss starts with capital (description pattern)
-                            # e.g., "Used to introduce" vs "because"
-                            first_word = gloss.split()[0] if gloss else ''
-                            if first_word and first_word[0].isupper() and first_word.lower() != 'i':
-                                is_start_match = False  # Likely a description, not translation
-                            # Also reject if gloss is long (descriptions tend to be verbose)
-                            if len(gloss) > 50 and ';' not in gloss and ',' not in gloss[:30]:
-                                is_start_match = False
-
-                        # Check for compound phrase patterns in gloss
-                        # e.g., "salty dog", "smart set", "bathroom break"
-                        # If English word is followed by another word before comma, it's a modifier
-                        # Remove parentheticals first: "tool (something)" -> "tool"
-                        first_segment = re.split(r'[,;/]' if lang_code == 'es' else r'[,;]', re.sub(r'\s*\([^)]*\)', '', gloss_lower))[0].strip()
-                        segment_words = first_segment.split()
-                        if lang_code == 'es' and len(segment_words) >= 3 and segment_words[0] == 'to':
-                            segment_words = segment_words[1:]
-                        if len(segment_words) >= 2:
-                            # Check if en_word is first and followed by another content word
-                            # Exclude function words that introduce elaboration (not compounds)
-                            elaboration_words = ('to', 'of', 'and', 'or', 'in', 'for', 'as', 'that', 'which', 'with')
-                            if segment_words[0] == en_word and segment_words[1] not in elaboration_words:
-                                # This is a compound like "salty dog" or "to make happy" - penalize heavily
-                                is_start_match = False
-                                score -= 100
+                        if is_compound_modifier:
+                            score -= 100
 
                         if is_start_match or is_alt_match:
-                            # Extra bonus if this is the ONLY meaning (not "to eat; to drink")
-                            # Semicolons separate different meanings, commas are usually synonyms
-                            # But semicolons inside parentheses are just elaboration
-                            gloss_no_parens = re.sub(r'\([^)]*\)', '', gloss)
-
-                            # Penalize specialized usage indicated by contextual parentheticals
-                            # e.g., "hello (when answering...)", "find (again)" but not "to come (to move...)"
-                            if lang_code == 'es':
-                                paren_match = re.search(r'\([^)]*\b(when|especially|specifically|formal|informal|phone|slang|again|back)\b[^)]*\)', gloss_lower)
-                            else:
-                                paren_match = re.search(r'\([^)]*\b(when|used|especially|specifically|in|formal|informal|phone|slang|again|back)\b[^)]*\)', gloss_lower)
-
-                            # Calculate base match bonus (reduced for alt matches and later senses)
                             if is_start_match:
                                 base_bonus = 200 if ';' not in gloss_no_parens else 100
-                            else:  # alt_match (after semicolon)
+                            else:
                                 base_bonus = 150 if ';' not in gloss_no_parens else 75
 
-                            # Reduce bonus for later senses (secondary meanings shouldn't beat primary)
                             if sense_idx >= 2:
                                 base_bonus = base_bonus // 2
                             elif sense_idx == 1:
                                 base_bonus = base_bonus * 3 // 4
 
-                            if paren_match:
-                                score += base_bonus // 4  # Specialized usage gets much less
-                            else:
-                                score += base_bonus
-                        elif i < 3:  # Early in the gloss
+                            score += (base_bonus // 4) if paren_match else base_bonus
+                        elif i < 3:
                             score += 50
 
-                        # Bonus for first sense (primary meaning)
-                        # This is important - secondary senses shouldn't beat primary meanings
+                        # Primary sense bonus
                         if sense_idx == 0:
                             score += 100
                         elif sense_idx == 1:
                             score += 50
                         elif sense_idx >= 5:
-                            score -= 50  # Penalize very late senses (obscure meanings)
+                            score -= 50
 
-                        # Bonus for single-word French
+                        # Single-word preference
                         if word_count == 1:
                             score += 30
+                        elif word_count >= 3 and pos not in ('noun', 'phrase', 'verb', 'intj'):
+                            score -= 30
 
-                        # Bonus for verbs when gloss starts with "to" (verb context)
-                        if pos == 'verb' and gloss_lower.startswith('to '):
+                        # POS-context bonuses
+                        if pos == 'verb' and gloss_folded_lower.startswith('to '):
                             score += 30
                         elif pos in ('noun', 'adj'):
                             score += 20
-                            # Penalize compound nouns where the word is just a modifier
-                            # e.g., "stop sign", "fire engine", "hot chocolate"
-                            compound_suffixes = [
-                                # Objects
-                                'sign', 'mark', 'board', 'line', 'light', 'engine', 'bottle',
-                                'machine', 'box', 'man', 'woman', 'house', 'room', 'car', 'boat',
-                                'plane', 'train', 'station', 'shop', 'store', 'office', 'school',
-                                # Food/drink compounds
-                                'chocolate', 'coffee', 'tea', 'water', 'juice', 'wine', 'beer',
-                                'milk', 'cake', 'pie', 'cream', 'sauce', 'soup', 'salad', 'bread',
-                                # Other common compounds
-                                'wave', 'storm', 'day', 'night', 'time', 'year', 'week', 'month',
-                                'war', 'game', 'show', 'film', 'movie', 'book', 'story', 'song',
-                            ]
-                            gloss_words = gloss_lower.split()
-                            if len(gloss_words) == 2 and gloss_words[1] in compound_suffixes:
-                                score -= 150  # Heavy penalty for compound modifier
+                            gwords = gloss_folded_lower.split()
+                            if len(gwords) == 2 and gwords[1] in compound_suffixes:
+                                score -= 150
 
-                        en_to_fr[index_word].append((fr_word, score))
+                        en_to_target[index_word].append((target_word, score))
 
-    # Deduplicate and sort by score
     print("Sorting and deduplicating...")
     final_index = {}
-    for en_word, fr_list in en_to_fr.items():
-        # Skip junk English entries
-        # - Very long words (often concatenated or URL fragments)
-        # - Entries that look like URLs or file paths
+    for en_word, target_list in en_to_target.items():
         if len(en_word) > 30:
             continue
         if 'www' in en_word or 'pdf' in en_word or 'http' in en_word:
             continue
 
-        # Group by French word, keep max score
         best_scores = {}
-        for fr_word, score in fr_list:
-            if fr_word not in best_scores or score > best_scores[fr_word]:
-                best_scores[fr_word] = score
+        for tw, score in target_list:
+            if tw not in best_scores or score > best_scores[tw]:
+                best_scores[tw] = score
 
-        # Filter vulgar French words unless English query is vulgar
-        # e.g., "cow" shouldn't show "putain", but "whore" should show "pute"
+        # Word-level vulgar filter (strictly vulgar words only) for non-vulgar queries
         if en_word not in VULGAR_ENGLISH:
-            best_scores = {fr: score for fr, score in best_scores.items()
-                          if fr not in vulgar_french}
+            best_scores = {tw: sc for tw, sc in best_scores.items() if tw not in vulgar_words}
 
-        # Sort by score descending, limit to top 10
-        sorted_fr = sorted(best_scores.items(), key=lambda x: -x[1])[:10]
-        if sorted_fr:  # Only add if there are non-vulgar results
-            final_index[en_word] = [fr for fr, _ in sorted_fr]
+        sorted_targets = sorted(best_scores.items(), key=lambda x: (-x[1], x[0]))[:10]
+        if sorted_targets:
+            final_index[en_word] = [tw for tw, _ in sorted_targets]
 
     print(f"Index has {len(final_index)} English words")
 
-    # Show sample
     print("\nSample entries:")
-    for word in ['speak', 'eat', 'house', 'beautiful', 'love']:
+    for word in ['speak', 'eat', 'house', 'beautiful', 'love', 'potato', 'please', 'thanks', 'screw']:
         if word in final_index:
             print(f"  {word}: {final_index[word][:5]}")
 
-    # Write compressed output (deterministic gzip header)
     output_path = base_dir / f'web/data/en-{lang_code}.json.gz'
     print(f"\nWriting to {output_path}...")
     raw = json.dumps(final_index, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
@@ -554,6 +561,8 @@ def main(lang_code='fr'):
 
     size_kb = output_path.stat().st_size / 1024
     print(f"Done! Output size: {size_kb:.1f} KB")
+    return output_path
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Build English -> target language reverse index')
