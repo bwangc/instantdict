@@ -1,5 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="28" fill="#faf9f6"/>
-  <rect x="6" y="6" width="116" height="116" rx="22" fill="none" stroke="#005a60" stroke-width="3"/>
-  <text x="64" y="90" font-family="'Iowan Old Style','Palatino Linotype',Georgia,serif" font-size="76" font-weight="400" fill="#005a60" text-anchor="middle">D</text>
+  <rect width="128" height="128" rx="28" fill="#005a60"/>
+  <path fill="#faf9f6" fill-rule="evenodd" d="
+    M86 14H88V87C88 93 90 94 96 94H102V100L74 106H72V97
+    C66 103 59 106 51 106C35 106 24 94 24 76
+    C24 56 38 42 58 42C63 42 68 43 72 45V34
+    C72 28 70 27 64 27H59V21Z
+    M72 61C70 54 64 50 56 50C45 50 40 60 40 73
+    C40 87 46 96 56 96C62 96 68 93 72 88Z"/>
 </svg>
