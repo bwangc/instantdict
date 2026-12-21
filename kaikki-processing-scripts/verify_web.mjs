@@ -736,15 +736,92 @@ async function run() {
             await searchNow('dame');
             assert((await cdp.eval(`document.querySelector('.headword')?.textContent`)) === 'dar', 'dame should resolve to dar');
 
-            // levantarse clean sense #1, vulgar sense last, zero horizontal overflow
+            // levantarse clean sense #1, vulgar sense last, zero horizontal overflow, full-height hover buttons & pointermove recovery
             await searchNow('levantarse');
             await cdp.eval(`document.querySelector('[data-disclosure="conj"] .disclosure-trigger').click()`);
-            const lev = await cdp.eval(`({
-                firstSense: document.querySelector('.sense-gloss')?.textContent || '',
-                overflow: document.documentElement.scrollWidth - window.innerWidth,
-            })`);
+            await new Promise((r) => setTimeout(r, 250));
+            const lev = await cdp.eval(`(() => {
+                const region = document.querySelector('.conj-region');
+                const tbl = region.querySelector('.conj-table');
+                const preview = document.querySelector('[data-disclosure="conj"] .disclosure-preview')?.textContent?.trim() || '';
+                let heightMismatches = 0;
+                for (const td of tbl.querySelectorAll('td')) {
+                    const btn = td.querySelector('[data-conj-key]');
+                    if (!btn) continue;
+                    if (Math.abs(td.getBoundingClientRect().height - btn.getBoundingClientRect().height) > 2) heightMismatches++;
+                }
+                const cell = tbl.querySelector('[data-conj-key="pres:0"]');
+                cell.click();
+                region._clearSelection();
+                cell.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }));
+                const afterMoveInsp = region.querySelector('.insp-content')?.textContent || '';
+                const regRect = region.getBoundingClientRect();
+                const colRect = document.querySelector('.reading-col').getBoundingClientRect();
+                return {
+                    firstSense: document.querySelector('.sense-gloss')?.textContent || '',
+                    overflow: document.documentElement.scrollWidth - window.innerWidth,
+                    preview,
+                    heightMismatches,
+                    afterMoveInsp,
+                    symDelta: Math.abs((colRect.left - regRect.left) - (regRect.right - colRect.right)),
+                };
+            })()`);
             assert(lev.firstSense.includes('get up') && !lev.firstSense.includes('sex'), `levantarse first sense wrong: ${lev.firstSense}`);
             assert(lev.overflow <= 1, `Desktop horizontal overflow on levantarse: ${lev.overflow}px`);
+            assert(lev.preview === 'regular', `levantarse should show "regular", got "${lev.preview}"`);
+            assert(lev.heightMismatches === 0, `Conjugation cell buttons must fill 100% of td height: ${JSON.stringify(lev)}`);
+            assert(lev.afterMoveInsp.includes('me levanto'), `pointermove hover-to-inspect recovery failed: ${JSON.stringify(lev)}`);
+            assert(lev.symDelta <= 2, `Wide conjugation plate should be symmetrically centered: ${JSON.stringify(lev)}`);
+
+            // Clickable result words: English gloss word -> EN search (preserves lang=en on homograph like rojo->red), headword -> target entry, exact irregular cell count
+            await searchNow('aparecer');
+            await cdp.eval(`document.querySelector('[data-disclosure="conj"] .disclosure-trigger').click()`);
+            const aparecerCheck = await cdp.eval(`({
+                preview: document.querySelector('[data-disclosure="conj"] .disclosure-preview')?.textContent?.trim() || '',
+                highlighted: document.querySelectorAll('.conj-table .form--irregular, .conj-table .form--pattern').length,
+            })`);
+            assert(aparecerCheck.preview === `${aparecerCheck.highlighted} irregular`, `Irregular preview count must match table highlights: ${JSON.stringify(aparecerCheck)}`);
+            await searchNow('rojo');
+            const rojoClick = await cdp.eval(`(() => {
+                const redBtn = Array.from(document.querySelectorAll('.sense-gloss [data-action="lookup-en"]')).find(b => b.dataset.word?.toLowerCase() === 'red');
+                redBtn?.click();
+                const urlAfterEn = window.location.search;
+                const firstHead = document.querySelector('.headword [data-action="lookup-target"]');
+                const clickedHead = firstHead?.dataset?.word || '';
+                firstHead?.click();
+                return { hadRed: Boolean(redBtn), urlAfterEn, clickedHead, finalHead: document.querySelector('.headword')?.textContent || '' };
+            })()`);
+            assert(rojoClick.hadRed && rojoClick.urlAfterEn.includes('lang=en') && rojoClick.clickedHead === 'rojo' && rojoClick.finalHead === 'rojo', `Clickable result words / homograph URL preservation failed: ${JSON.stringify(rojoClick)}`);
+
+            // Unicode-aware English clickable links: accented "María" must never be sliced into clickable "Mar"
+            await searchNow('andar');
+            const andarAccented = await cdp.eval(`Array.from(document.querySelectorAll('[data-action="lookup-en"]')).some(b => b.dataset.word === 'Mar')`);
+            assert(!andarAccented, 'Accented word "María" was sliced into clickable "Mar"');
+
+            // Keyboard ArrowRight + hover dead-zone recovery + desktop->compact resize sync
+            await searchNow('pensar');
+            await cdp.eval(`document.querySelector('[data-disclosure="conj"] .disclosure-trigger').click()`);
+            await cdp.eval(`(() => { const c = document.querySelector('.conj-table [data-conj-key="pres:0"]'); c.focus(); c.click(); })()`);
+            await cdp.keyPress('ArrowRight', 'ArrowRight', 39);
+            const afterKeyHover = await cdp.eval(`(() => {
+                const region = document.querySelector('.conj-region');
+                const c0 = region.querySelector('.conj-table [data-conj-key="pres:0"]');
+                c0.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }));
+                return region.querySelector('.insp-form')?.textContent || '';
+            })()`);
+            assert(afterKeyHover.includes('pienso'), `Hover after ArrowRight stayed stuck on previous key: "${afterKeyHover}"`);
+
+            await cdp.eval(`document.querySelector('.conj-table [data-conj-key="fut:0"]').click()`);
+            await cdp.send('Emulation.setDeviceMetricsOverride', { width: 768, height: 900, deviceScaleFactor: 1, mobile: false });
+            await new Promise((r) => setTimeout(r, 150));
+            const resizeSync = await cdp.eval(`({
+                layout: document.querySelector('.conj-region')?.dataset?.layout,
+                mobileTense: document.querySelector('.conj-mobile')?.dataset?.activeTense,
+                insp: document.querySelector('.conj-inspector .insp-form')?.textContent || '',
+            })`);
+            await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+            await new Promise((r) => setTimeout(r, 100));
+            assert(resizeSync.layout === 'compact' && resizeSync.mobileTense === 'fut' && resizeSync.insp.includes('pensaré'), `Compact resize tense sync failed: ${JSON.stringify(resizeSync)}`);
 
             // De-boxed interlinear sentence breakdown (fui shows BOTH ir & ser lemma tabs; punctuation stays outside clickable word!)
             await cdp.eval(`document.activeElement?.blur?.()`);
@@ -779,6 +856,22 @@ async function run() {
             assert(esPhraseSent.unknowns === 0 && esPhraseSent.words.join(' ') === 'pienso luego existo', `ES starter sentence breakdown failed: ${JSON.stringify(esPhraseSent)}`);
             assert(esPhraseSent.phraseGloss.includes('I think, therefore I am'), `ES starter sentence missing phrase gloss: ${JSON.stringify(esPhraseSent)}`);
             assert(esPhraseSent.detailHead === 'pensar', `ES starter sentence should select pensar, got ${esPhraseSent.detailHead}`);
+
+            // Sentence translate button + Tier 1 native Translator API path (deterministic mock; caches on revisit)
+            await cdp.eval(`(() => {
+                window.Translator = {
+                    async availability() { return 'available'; },
+                    async create() { return { async translate(t) { return 'I think, therefore I exist.'; } }; },
+                };
+            })()`);
+            await cdp.eval(`document.querySelector('[data-action="translate-sentence"]')?.click()`);
+            await cdp.waitFor('document.querySelector(".sentence-translation")', 5000, 'Tier 1 sentence translation');
+            const transCheck = await cdp.eval(`({
+                text: document.querySelector('.sentence-translation')?.textContent || '',
+                hasClickableWord: Boolean(document.querySelector('.sentence-translation [data-action="lookup-en"]')),
+            })`);
+            await cdp.eval(`delete window.Translator`);
+            assert(transCheck.text.includes('I think, therefore I exist.') && transCheck.hasClickableWord, `Sentence translation failed: ${JSON.stringify(transCheck)}`);
         });
 
         // 6. Strict Conjugation Drill (<dialog>, vosotros OFF by default, accent-stripped wrong-form rejected, Skip/See table, Anki TSV)

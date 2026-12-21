@@ -1760,6 +1760,23 @@ function cellMatchesQuery(cell, queryLow, lang, exactOnly) {
     return candidates.some((c) => normalize(c) === normQ);
 }
 
+function countConjugationIrregulars(entry, lang, slot) {
+    const conj = lang === 'es' ? extractEsConjugationData(entry, slot) : extractFrConjugationData(entry, slot);
+    let totalCells = 0;
+    let irrCells = 0;
+    for (const tk of conj.allTenses) {
+        const arr = conj.data[tk] || [];
+        for (let i = 0; i < 6; i++) {
+            const c = arr[i];
+            if (!c) continue;
+            totalCells++;
+            const irr = getIrrMeta(entry, tk, i, lang, c.plain || c.form);
+            if (irr.tier > 0) irrCells++;
+        }
+    }
+    return { totalCells, irrCells };
+}
+
 function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
     const cfg = getCfg(lang);
     const conj = lang === 'es' ? extractEsConjugationData(entry, slot) : extractFrConjugationData(entry, slot);
@@ -1830,8 +1847,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         if (!m) return `<td${colAttr}><span class="conj-cell" aria-hidden="true">—</span></td>`;
         const tierCls = m.tier === 2 ? ' form--irregular' : m.tier === 1 ? ' form--pattern' : '';
         const tab = key === initialFocusKey ? '0' : '-1';
-        const audioIcon = `<span class="conj-audio-icon" aria-hidden="true">${speakerSvg(14)}</span>`;
-        return `<td${colAttr}><button type="button" class="conj-cell${tierCls}" data-conj-key="${key}" data-tense="${tk}" data-row="${i}" tabindex="${tab}" lang="${lang}">${escapeHtml(m.form)}${audioIcon}</button></td>`;
+        return `<td${colAttr}><button type="button" class="conj-cell${tierCls}" data-conj-key="${key}" data-tense="${tk}" data-row="${i}" tabindex="${tab}" lang="${lang}">${escapeHtml(m.form)}</button></td>`;
     };
 
     const renderCorner1 = () => {
@@ -1883,18 +1899,19 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
     const region = document.createElement('div');
     region.className = 'conj-region';
     region.innerHTML = `
-        <table class="conj-table" aria-label="conjugation of ${escapeHtml(entry.word)}">
-            <colgroup><col><col><col><col><col><col></colgroup>
-            <tbody>${tbody1}</tbody>
-            <tbody>${tbody2}</tbody>
-        </table>
-        <div class="conj-mobile" data-active-tense="${defaultTense}">
-            <div class="conj-mobile-nav">
-                <button type="button" data-mobile-tense-step="-1" aria-label="previous tense">‹</button>
-                <select class="conj-tense-select" aria-label="select tense">${tenseOptions}</select>
-                <button type="button" data-mobile-tense-step="1" aria-label="next tense">›</button>
+        <div class="conj-plate-body">
+            <table class="conj-table" aria-label="conjugation of ${escapeHtml(entry.word)}">
+                <tbody>${tbody1}</tbody>
+                <tbody>${tbody2}</tbody>
+            </table>
+            <div class="conj-mobile" data-active-tense="${defaultTense}">
+                <div class="conj-mobile-nav">
+                    <button type="button" data-mobile-tense-step="-1" aria-label="previous tense">‹</button>
+                    <select class="conj-tense-select" aria-label="select tense">${tenseOptions}</select>
+                    <button type="button" data-mobile-tense-step="1" aria-label="next tense">›</button>
+                </div>
+                <table class="conj-mobile-table" aria-label="conjugation of ${escapeHtml(entry.word)}"><tbody></tbody></table>
             </div>
-            <table class="conj-mobile-table" aria-label="conjugation of ${escapeHtml(entry.word)}"><tbody></tbody></table>
         </div>
         <div class="conj-inspector">
             <div class="insp-content"></div>
@@ -1902,6 +1919,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         </div>
     `;
 
+    const desktopTable = region.querySelector('.conj-table');
     const inspContent = region.querySelector('.insp-content');
     const inspLive = region.querySelector('.insp-live');
     const mobileWrap = region.querySelector('.conj-mobile');
@@ -1910,12 +1928,28 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
 
     let selectedKey = null;
     let selectedTense = null;
+    let hoveredInspectId = null;
+
+    // Measure the unwrapped table independently of the currently visible layout.
+    let cachedTableNeed = 0;
+    let cachedFontSize = 0;
+    const measureTableNeed = () => {
+        const fs = parseFloat(getComputedStyle(region).fontSize) || 16;
+        if (cachedTableNeed > 0 && Math.abs(fs - cachedFontSize) < 0.25) return cachedTableNeed;
+
+        region.classList.add('is-measuring');
+        cachedTableNeed = Math.ceil(desktopTable.scrollWidth) + 34; // Wide padding and both borders.
+        region.classList.remove('is-measuring');
+        cachedFontSize = fs;
+        return cachedTableNeed;
+    };
 
     const renderInspectorEmpty = () => {
         inspContent.innerHTML = `<div class="insp-empty">hover or click a form to inspect</div>`;
     };
 
     const restoreInspector = () => {
+        hoveredInspectId = null;
         if (selectedKey) renderInspectorForKey(selectedKey, { announce: false });
         else if (selectedTense) renderInspectorForTense(selectedTense, { announce: false });
         else renderInspectorEmpty();
@@ -1925,6 +1959,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         const hadSelection = Boolean(selectedKey || selectedTense);
         selectedKey = null;
         selectedTense = null;
+        hoveredInspectId = null;
         region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected').forEach((el) => el.classList.remove('is-selected'));
         if (hadSelection || !inspContent.querySelector('.insp-empty')) {
             renderInspectorEmpty();
@@ -1988,7 +2023,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
                 if (!m) continue;
                 const tierCls = m.tier === 2 ? ' form--irregular' : m.tier === 1 ? ' form--pattern' : '';
                 const selCls = mr.key === selectedKey ? ' is-selected' : '';
-                rows += `<tr><th scope="row">${escapeHtml(mr.label)}</th><td><button type="button" class="conj-cell${tierCls}${selCls}" data-conj-key="${mr.key}" lang="${lang}">${escapeHtml(m.form)}<span class="conj-audio-icon" aria-hidden="true">${speakerSvg(14)}</span></button></td></tr>`;
+                rows += `<tr><th scope="row">${escapeHtml(mr.label)}</th><td><button type="button" class="conj-cell${tierCls}${selCls}" data-conj-key="${mr.key}" lang="${lang}">${escapeHtml(m.form)}</button></td></tr>`;
             }
             mobileTbody.innerHTML = rows;
             return;
@@ -2002,7 +2037,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
             }
             const tierCls = m.tier === 2 ? ' form--irregular' : m.tier === 1 ? ' form--pattern' : '';
             const selCls = key === selectedKey ? ' is-selected' : '';
-            rows += `<tr><th scope="row">${escapeHtml(cfg.persons[i])}</th><td><button type="button" class="conj-cell${tierCls}${selCls}" data-conj-key="${key}" lang="${lang}">${escapeHtml(m.form)}<span class="conj-audio-icon" aria-hidden="true">${speakerSvg(14)}</span></button></td></tr>`;
+            rows += `<tr><th scope="row">${escapeHtml(cfg.persons[i])}</th><td><button type="button" class="conj-cell${tierCls}${selCls}" data-conj-key="${key}" lang="${lang}">${escapeHtml(m.form)}</button></td></tr>`;
         }
         mobileTbody.innerHTML = rows;
     };
@@ -2011,6 +2046,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         if (!cellsByKey.has(key)) return;
         selectedKey = key;
         selectedTense = null;
+        hoveredInspectId = null;
         region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected').forEach((el) => el.classList.remove('is-selected'));
         if (!key.startsWith('meta:')) {
             region.querySelectorAll('.conj-table .conj-cell[tabindex="0"]').forEach((el) => { el.tabIndex = -1; });
@@ -2023,7 +2059,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
             }
         });
         renderInspectorForKey(key, { announce });
-        if (announce && window.matchMedia('(max-width: 599px)').matches) {
+        if (announce && (region.dataset.layout === 'compact' || window.matchMedia('(max-width: 899px)').matches)) {
             region.querySelector('.conj-inspector')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
     };
@@ -2032,32 +2068,87 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         if (!cfg.tenseMeta[tk]) return;
         selectedKey = null;
         selectedTense = tk;
+        hoveredInspectId = null;
         region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected').forEach((el) => el.classList.remove('is-selected'));
         const th = region.querySelector(`.conj-th-btn[data-tense-tip="${CSS.escape(tk)}"]`);
         if (th) th.classList.add('is-selected');
         renderInspectorForTense(tk, { announce });
     };
 
+    const syncPlateLayout = () => {
+        if (!region.isConnected) {
+            layoutObserver.disconnect();
+            return;
+        }
+        const prevLayout = region.dataset.layout;
+        let nextLayout = 'compact';
+        if (window.innerWidth >= 900) {
+            const maxAvailable = Math.min(960, Math.max(0, document.documentElement.clientWidth - 64));
+            const needed = measureTableNeed();
+            nextLayout = needed > maxAvailable ? 'compact' : 'wide';
+        }
+        region.dataset.layout = nextLayout;
+        if (nextLayout === 'compact' && prevLayout !== 'compact') {
+            const activeTense = selectedKey
+                ? (selectedKey.startsWith('meta:') ? 'meta' : selectedKey.split(':')[0])
+                : selectedTense;
+            if (activeTense && mobileWrap.dataset.activeTense !== activeTense) {
+                renderMobileTense(activeTense);
+            }
+        }
+    };
+
     // Initial state: nothing selected by default
     renderInspectorEmpty();
     renderMobileTense(defaultTense);
 
-    // Hover previews immediately; pointer exit restores explicit selection or idle hint
-    region.addEventListener('mouseover', (e) => {
-        const cell = e.target.closest('[data-conj-key]');
-        if (cell) {
-            renderInspectorForKey(cell.dataset.conjKey, { announce: false });
-            return;
-        }
-        const th = e.target.closest('.conj-th-btn[data-tense-tip]');
-        if (th) renderInspectorForTense(th.dataset.tenseTip, { announce: false });
-    });
+    // The root tracks viewport changes even when the reading column is capped.
+    // Observing the plate also catches removal when the page size stays the same.
+    const layoutObserver = new ResizeObserver(() => requestAnimationFrame(syncPlateLayout));
+    layoutObserver.observe(document.documentElement);
+    layoutObserver.observe(region);
+    requestAnimationFrame(syncPlateLayout);
 
+    // Hover previews immediately (even after scroll, Esc, or click-outside); pointer exit restores selection or idle hint
+    const resolveInspectTarget = (rawTarget) => {
+        const el = rawTarget instanceof Element ? rawTarget : rawTarget?.parentElement;
+        if (!el) return null;
+        const directCell = el.closest('[data-conj-key]');
+        if (directCell) return { kind: 'cell', id: `cell:${directCell.dataset.conjKey}`, value: directCell.dataset.conjKey };
+        const directTh = el.closest('.conj-th-btn[data-tense-tip]');
+        if (directTh) return { kind: 'tense', id: `tense:${directTh.dataset.tenseTip}`, value: directTh.dataset.tenseTip };
+        const box = el.closest('td, th');
+        if (box) {
+            const innerCell = box.querySelector('[data-conj-key]');
+            if (innerCell) return { kind: 'cell', id: `cell:${innerCell.dataset.conjKey}`, value: innerCell.dataset.conjKey };
+            const innerTh = box.querySelector('.conj-th-btn[data-tense-tip]');
+            if (innerTh) return { kind: 'tense', id: `tense:${innerTh.dataset.tenseTip}`, value: innerTh.dataset.tenseTip };
+        }
+        return null;
+    };
+
+    const handleHoverInspect = (e) => {
+        if (e.pointerType === 'touch') return;
+        const target = resolveInspectTarget(e.target);
+        if (!target || target.id === hoveredInspectId) return;
+        hoveredInspectId = target.id;
+        if (target.kind === 'cell') renderInspectorForKey(target.value, { announce: false });
+        else renderInspectorForTense(target.value, { announce: false });
+    };
+
+    region.addEventListener('pointerover', handleHoverInspect);
+    region.addEventListener('pointermove', handleHoverInspect);
+    region.addEventListener('mouseover', handleHoverInspect);
+
+    region.addEventListener('pointerleave', () => {
+        restoreInspector();
+    });
     region.addEventListener('mouseleave', () => {
         restoreInspector();
     });
 
     region.addEventListener('focusin', (e) => {
+        hoveredInspectId = null;
         const cell = e.target.closest('[data-conj-key]');
         if (cell) renderInspectorForKey(cell.dataset.conjKey, { announce: false });
         const th = e.target.closest('.conj-th-btn[data-tense-tip]');
@@ -2109,7 +2200,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
     });
 
     // Roving arrow-key navigation across desktop table cells (1 tab stop for entire grid!)
-    region.querySelector('.conj-table').addEventListener('keydown', (e) => {
+    desktopTable.addEventListener('keydown', (e) => {
         const cell = e.target.closest('.conj-cell[data-conj-key]');
         if (!cell) return;
         const rows = Array.from(region.querySelectorAll('.conj-table tr')).filter((tr) => tr.querySelector('.conj-cell[data-conj-key]'));
@@ -2178,6 +2269,39 @@ function renderClickableExample(text, slot) {
     while ((m = tokenRe.exec(text)) !== null) {
         if (m.index > last) out += escapeHtml(text.slice(last, m.index));
         out += wrap(m[0]);
+        last = tokenRe.lastIndex;
+    }
+    if (last < text.length) out += escapeHtml(text.slice(last));
+    return out;
+}
+
+const EN_CLICK_SKIP = new Set([
+    'a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'by', 'for', 'from', 'with', 'or', 'and', 'as', 'is', 'are', 'was', 'were',
+    'be', 'been', 'being', 'it', 'its', 'that', 'this', 'these', 'those', 'not', 'no', 'nor', 'so', 'if', 'but', 'than', 'into',
+    'onto', 'upon', 'per', 'via', 'etc', 'eg', 'ie', 'cf', 'esp', 'fig', 'lit', 'usu', 'colloq', 'slang', 'vulgar', 'formal',
+    'informal', 'archaic', 'dated', 'rare', 'poetic', 'humorous', 'derogatory', 'offensive', 'pejorative', 'plural', 'singular',
+    'masculine', 'feminine', 'neuter', 'transitive', 'intransitive', 'reflexive', 'pronominal', 'impersonal', 'invariable',
+    'countable', 'uncountable', 'literally', 'figuratively', 'especially', 'usually', 'someone', 'something', 'oneself', 'one', 'ones',
+]);
+
+const ASCII_EN_WORD_RE = /^[A-Za-z]+(?:['’-][A-Za-z]+)*$/;
+
+function renderClickableEnglish(text, slot) {
+    if (!text) return '';
+    // Tokenize whole Unicode words so accented names/loanwords (e.g. "María") are never sliced mid-word.
+    const tokenRe = /[\p{L}\p{M}]+(?:['’-][\p{L}\p{M}]+)*/gu;
+    let out = '';
+    let last = 0;
+    let m;
+    while ((m = tokenRe.exec(text)) !== null) {
+        if (m.index > last) out += escapeHtml(text.slice(last, m.index));
+        const tok = m[0];
+        const low = tok.toLowerCase();
+        if (low.length >= 2 && ASCII_EN_WORD_RE.test(tok) && !EN_CLICK_SKIP.has(low) && resolveEnglishQuery(slot, low)?.words?.length) {
+            out += `<button type="button" class="ex-word" data-action="lookup-en" data-word="${escapeHtml(tok)}">${escapeHtml(tok)}</button>`;
+        } else {
+            out += escapeHtml(tok);
+        }
         last = tokenRe.lastIndex;
     }
     if (last < text.length) out += escapeHtml(text.slice(last));
@@ -2260,7 +2384,7 @@ function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = fal
         let exHtml = '';
         for (const ex of translated.slice(0, maxExPerSense)) {
             exHtml += `<p class="sense-example" lang="${lang}">${renderClickableExample(ex.text, slot)}</p>`;
-            exHtml += `<p class="sense-translation">${escapeHtml(ex.en)}</p>`;
+            exHtml += `<p class="sense-translation">${renderClickableEnglish(ex.en, slot)}</p>`;
         }
         if (untranslated.length && !openConj) {
             const exId = `${id}-uex-${idx}`;
@@ -2272,7 +2396,7 @@ function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = fal
             exHtml += '</div>';
         }
 
-        return `<li class="sense-item"><span class="sense-num" aria-hidden="true">${idx + 1}</span><p class="sense-gloss">${tagPrefix}${escapeHtml(s.gloss)}</p>${exHtml}</li>`;
+        return `<li class="sense-item"><span class="sense-num" aria-hidden="true">${idx + 1}</span><p class="sense-gloss">${tagPrefix}${renderClickableEnglish(s.gloss, slot)}</p>${exHtml}</li>`;
     };
 
     let sensesHtml = '<ol class="sense-list">' + allSenses.slice(0, effectiveMax).map((s, idx) => renderSenseLi(s, idx)).join('') + '</ol>';
@@ -2287,12 +2411,12 @@ function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = fal
     let discHtml = '';
     const hasConj = entry.pos === 'verb' && entry.forms?.length > 4;
     if (hasConj) {
-        const irrCount = entry.irr ? Object.keys(entry.irr).length : 0;
-        const preview = irrCount > 0 ? 'patterns & irregulars' : 'regular';
+        const { totalCells, irrCells } = countConjugationIrregulars(entry, lang, slot);
+        const preview = irrCells > 0 ? `${irrCells} irregular` : (totalCells > 0 ? 'regular' : '');
         discHtml += `
             <div class="disclosure-item${openConj ? ' is-open' : ''}" data-disclosure="conj" data-entry-id="${id}">
                 <button type="button" class="disclosure-trigger" data-action="toggle-disclosure" aria-expanded="${openConj ? 'true' : 'false'}">
-                    ${chevronSvg()}<span>conjugation</span><span class="disclosure-preview">${escapeHtml(preview)}</span>
+                    ${chevronSvg()}<span>conjugation</span>${preview ? `<span class="disclosure-preview">${escapeHtml(preview)}</span>` : ''}
                 </button>
                 <div class="disclosure-panel"><div class="disclosure-inner" data-conj-mount="${id}"></div></div>
             </div>`;
@@ -2351,10 +2475,10 @@ function renderEntryHtml(entry, { lang, slot, matchedForm = null, openConj = fal
     return `
         <article class="entry" data-entry-id="${id}">
             <div class="entry-head">
-                <h2 class="headword" lang="${lang}">${escapeHtml(entry.word)}</h2>
+                <h2 class="headword" lang="${lang}"><button type="button" class="headword-btn" data-action="lookup-target" data-word="${escapeHtml(entry.word)}">${escapeHtml(entry.word)}</button></h2>
                 <button type="button" class="star-btn" data-action="toggle-star" data-entry-id="${id}" data-word="${escapeHtml(entry.word)}" data-lang="${lang}" aria-pressed="${saved ? 'true' : 'false'}" aria-label="${escapeHtml(saved ? `Remove ${entry.word} from saved` : `Save ${entry.word}`)}">${starSvg(saved)}</button>
             </div>
-            <div class="meta-line">${metaParts.join('<span aria-hidden="true">·</span>')}</div>
+            <div class="meta-line">${metaParts.join(' ')}</div>
             ${sensesHtml}
             ${discHtml ? `<div class="disclosures">${discHtml}</div>` : ''}
             ${etymHtml}
@@ -2378,6 +2502,137 @@ function mountConjugationForItem(item) {
         slot: meta.slot,
         matchedForm: meta.matchedForm,
     }));
+}
+
+// --- On-Device Sentence Translation (Tier 1: Native Translator API -> Tier 2: Bergamot WASM Worker) ---
+
+const nativeTranslators = new Map();
+const sentenceTranslationCache = new Map();
+let mtWorker = null;
+let mtReqSeq = 0;
+const mtPending = new Map();
+
+function getMtWorker() {
+    if (mtWorker) return mtWorker;
+    mtWorker = new Worker('./translate-worker.js');
+    mtWorker.addEventListener('message', (event) => {
+        const msg = event.data || {};
+        const req = mtPending.get(msg.id);
+        if (!req) return;
+        if (msg.type === 'progress') {
+            if (msg.phase === 'downloading') req.onProgress?.(`downloading offline translator… ${msg.pct}%`);
+            else if (msg.phase === 'initializing') req.onProgress?.('loading translator…');
+            else if (msg.phase === 'translating') req.onProgress?.('translating…');
+            else req.onProgress?.('loading translator…');
+            return;
+        }
+        mtPending.delete(msg.id);
+        if (msg.type === 'result') req.resolve({ text: String(msg.text || '').trim(), engine: 'wasm' });
+        else req.reject(new Error(msg.message || 'translation failed'));
+    });
+    mtWorker.addEventListener('error', (err) => {
+        const message = err?.message || 'translator worker failed';
+        for (const req of mtPending.values()) req.reject(new Error(message));
+        mtPending.clear();
+        try { mtWorker.terminate(); } catch (_) {}
+        mtWorker = null;
+    });
+    return mtWorker;
+}
+
+function translateViaWasmWorker(srcLang, text, onProgress) {
+    return new Promise((resolve, reject) => {
+        const worker = getMtWorker();
+        const id = ++mtReqSeq;
+        mtPending.set(id, { resolve, reject, onProgress });
+        worker.postMessage({ id, type: 'translate', from: srcLang, to: 'en', text });
+    });
+}
+
+function withTimeout(promise, ms, label = 'timeout') {
+    let timer = null;
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(label)), ms);
+        }),
+    ]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
+async function tryNativeBrowserTranslate(srcLang, text, onProgress) {
+    if (typeof self === 'undefined' || !('Translator' in self)) return null;
+    const Api = self.Translator;
+    if (typeof Api?.availability !== 'function' || typeof Api?.create !== 'function') return null;
+
+    let translator = nativeTranslators.get(srcLang);
+    if (!translator) {
+        const opts = { sourceLanguage: srcLang, targetLanguage: 'en' };
+        // Local availability lookup should be near-instant; guard against browsers where the AI service stalls.
+        const availability = await withTimeout(Api.availability(opts), 1500, 'translator availability timeout');
+        if (!availability || availability === 'unavailable') return null;
+        if (availability !== 'available' && navigator.onLine === false) return null;
+        if (availability !== 'available') {
+            onProgress?.('downloading browser translator…');
+        }
+        let sawProgress = false;
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const stallTimer = setTimeout(() => {
+            if (!sawProgress) controller?.abort();
+        }, 6000);
+        try {
+            translator = await Api.create({
+                ...opts,
+                ...(controller ? { signal: controller.signal } : {}),
+                monitor(m) {
+                    m?.addEventListener?.('downloadprogress', (e) => {
+                        sawProgress = true;
+                        const loaded = Number(e?.loaded) || 0;
+                        const total = Number(e?.total) || 0;
+                        const rawPct = total > 0 ? (loaded / total) * 100 : (loaded <= 1 ? loaded * 100 : 0);
+                        const pct = Math.min(100, Math.max(0, Math.round(rawPct)));
+                        onProgress?.(`downloading browser translator… ${pct}%`);
+                    });
+                },
+            });
+        } finally {
+            clearTimeout(stallTimer);
+        }
+        nativeTranslators.set(srcLang, translator);
+    }
+
+    onProgress?.('translating…');
+    const out = (await withTimeout(translator.translate(text), 10000, 'translator translate timeout'))?.trim();
+    if (!out) return null;
+    return { text: out, engine: 'browser' };
+}
+
+async function translateSentenceOnDevice(srcLang, text, onProgress) {
+    const cacheKey = `${srcLang}:${text}`;
+    const cached = sentenceTranslationCache.get(cacheKey);
+    if (cached) return cached;
+
+    try {
+        const nativeRes = await tryNativeBrowserTranslate(srcLang, text, onProgress);
+        if (nativeRes?.text) {
+            sentenceTranslationCache.set(cacheKey, nativeRes);
+            return nativeRes;
+        }
+    } catch (_) {
+        // Tier 1 unavailable, blocked, or hardware unsupported — fall back cleanly to Tier 2 WASM.
+    }
+
+    const wasmRes = await translateViaWasmWorker(srcLang, text, onProgress);
+    if (!wasmRes?.text) throw new Error('empty translation');
+    sentenceTranslationCache.set(cacheKey, wasmRes);
+    return wasmRes;
+}
+
+function renderSentenceTranslationHtml(res, slot) {
+    const engineHint = res.engine === 'browser'
+        ? 'translated on-device (browser)'
+        : 'translated on-device (local wasm)';
+    const body = slot ? renderClickableEnglish(res.text, slot) : escapeHtml(res.text);
+    return `<p class="sentence-phrase-gloss sentence-translation"><span class="sentence-phrase-tag" title="${escapeHtml(engineHint)}">translation</span><span aria-hidden="true"> · </span>${body}</p>`;
 }
 
 // --- De-Boxed Interlinear Sentence Breakdown ---
@@ -2504,10 +2759,44 @@ function renderSentenceBreakdown(slot, sentence, { pushHistory = false } = {}) {
     const exactPhrase = slot.dict?.words?.[sentence.trim().toLowerCase()]
         ?.find((e) => (e.pos === 'phrase' || e.pos === 'proverb') && e.senses?.[0]?.gloss);
     const phraseNote = exactPhrase
-        ? `<p class="sentence-phrase-gloss"><span class="sentence-phrase-tag">${escapeHtml(exactPhrase.pos)}</span><span aria-hidden="true"> · </span>${escapeHtml(exactPhrase.senses[0].gloss)}</p>`
+        ? `<p class="sentence-phrase-gloss"><span class="sentence-phrase-tag">${escapeHtml(exactPhrase.pos)}</span><span aria-hidden="true"> · </span>${renderClickableEnglish(exactPhrase.senses[0].gloss, slot)}</p>`
         : '';
 
-    resultEl.innerHTML = `<section class="sentence-block" aria-label="Sentence breakdown">${unknownNote}<div class="sentence-flow" lang="${slot.code}">${flowHtml}</div>${phraseNote}<div class="sentence-detail" id="sentenceDetail"></div></section>`;
+    const translateCacheKey = `${slot.code}:${sentence}`;
+    const cachedTranslation = sentenceTranslationCache.get(translateCacheKey);
+    const translateRowHtml = cachedTranslation
+        ? renderSentenceTranslationHtml(cachedTranslation, slot)
+        : `<button type="button" class="sentence-translate-btn" data-action="translate-sentence" aria-label="translate sentence to english">translate</button>`;
+
+    resultEl.innerHTML = `<section class="sentence-block" aria-label="Sentence breakdown">${unknownNote}<div class="sentence-flow" lang="${slot.code}">${flowHtml}</div>${phraseNote}<div class="sentence-translate-row" id="sentenceTranslateRow" data-translate-key="${escapeHtml(translateCacheKey)}">${translateRowHtml}</div><div class="sentence-detail" id="sentenceDetail"></div></section>`;
+
+    let activeTranslateAttempt = 0;
+    const triggerSentenceTranslate = async () => {
+        const rowEl = document.getElementById('sentenceTranslateRow');
+        if (!rowEl || rowEl.dataset.translateKey !== translateCacheKey) return;
+        const attempt = ++activeTranslateAttempt;
+        const setRowStatus = (msg) => {
+            const cur = document.getElementById('sentenceTranslateRow');
+            if (!cur || cur.dataset.translateKey !== translateCacheKey || attempt !== activeTranslateAttempt) return;
+            cur.innerHTML = `<span class="sentence-translate-status" role="status" aria-live="polite">${escapeHtml(msg)}</span>`;
+        };
+        setRowStatus('loading translator…');
+        try {
+            const res = await translateSentenceOnDevice(slot.code, sentence, setRowStatus);
+            const cur = document.getElementById('sentenceTranslateRow');
+            if (!cur || cur.dataset.translateKey !== translateCacheKey || attempt !== activeTranslateAttempt) return;
+            cur.innerHTML = renderSentenceTranslationHtml(res, slot);
+            announceSr(`Translation: ${res.text}`);
+        } catch (_) {
+            const cur = document.getElementById('sentenceTranslateRow');
+            if (!cur || cur.dataset.translateKey !== translateCacheKey || attempt !== activeTranslateAttempt) return;
+            const offlineMsg = navigator.onLine === false
+                ? 'offline — connect once to download translator'
+                : 'couldn’t load on-device translator';
+            cur.innerHTML = `<p class="sentence-translate-err"><span>${escapeHtml(offlineMsg)}</span><span aria-hidden="true"> · </span><button type="button" class="inline-action-btn" data-action="translate-sentence">retry</button></p>`;
+        }
+    };
+    resultEl._sentenceTranslate = triggerSentenceTranslate;
 
     const detailEl = document.getElementById('sentenceDetail');
     const showTokenDetail = (idx, lemmaPick = 0) => {
@@ -2583,7 +2872,7 @@ function buildInflectionSummary(slot, query, lemmaEntry) {
     else if (tags.includes('third-person')) person = tags.includes('plural') ? cfg.personLabels[5] : cfg.personLabels[2];
 
     const detail = [tense, person].filter(Boolean).join(', ');
-    return `${query} → ${lemmaEntry.word}${detail ? ` · ${detail}` : ''}`;
+    return `${escapeHtml(query)} → <button type="button" class="ex-word" data-action="lookup-target" data-word="${escapeHtml(lemmaEntry.word)}" lang="${slot.code}">${escapeHtml(lemmaEntry.word)}</button>${detail ? ` · ${escapeHtml(detail)}` : ''}`;
 }
 
 function doTargetSearch(slot, query, { pushHistory = false, altBanner = null } = {}) {
@@ -2663,7 +2952,7 @@ function doTargetSearch(slot, query, { pushHistory = false, altBanner = null } =
     const top = candidates[0];
     const isInflectedLead = top.isForm && top.entry.pos === 'verb';
     const lemmaBanner = isInflectedLead
-        ? `<div class="lemma-banner">${escapeHtml(buildInflectionSummary(slot, query, top.entry))}</div>`
+        ? `<div class="lemma-banner">${buildInflectionSummary(slot, query, top.entry)}</div>`
         : '';
 
     const html =
@@ -2689,13 +2978,14 @@ function doTargetSearch(slot, query, { pushHistory = false, altBanner = null } =
     announceSr(`${candidates.length} ${candidates.length === 1 ? 'entry' : 'entries'} for ${query}`);
 }
 
-function doEnSearch(slot, query, { pushHistory = false, altBanner = null } = {}) {
+function doEnSearch(slot, query, { pushHistory = false, altBanner = null, explicitMode = null } = {}) {
     stopAllAudio();
     closeAudioPopover();
     renderedEntries.clear();
     enterSearchMode({ animate: true });
-    updateUrl(query, langMode, pushHistory);
-    if (pushHistory) recordRecentSearch(query, langMode, slot.code);
+    const urlMode = explicitMode || ((langMode === 'auto' && findWordsInSlot(slot, query.toLowerCase()).length > 0) ? 'en' : langMode);
+    updateUrl(query, urlMode, pushHistory);
+    if (pushHistory) recordRecentSearch(query, urlMode, slot.code);
 
     const resolved = resolveEnglishQuery(slot, query);
     if (!resolved || !resolved.words.length) {
@@ -2723,7 +3013,7 @@ function doEnSearch(slot, query, { pushHistory = false, altBanner = null } = {})
     }
 
     const stemNote = resolved.stemmedFrom
-        ? `<div class="lemma-banner">${escapeHtml(resolved.stemmedFrom)} → ${escapeHtml(resolved.canonical)}</div>`
+        ? `<div class="lemma-banner">${escapeHtml(resolved.stemmedFrom)} → <button type="button" class="ex-word" data-action="lookup-en" data-word="${escapeHtml(resolved.canonical)}">${escapeHtml(resolved.canonical)}</button></div>`
         : '';
 
     resultEl.innerHTML =
@@ -3631,12 +3921,24 @@ resultEl.addEventListener('click', (e) => {
         return;
     }
     if (action === 'lookup-target') {
+        if (btn.classList.contains('ex-word') && window.getSelection?.().toString().trim()) return;
         const w = btn.dataset.word;
         if (!w) return;
         if (langMode === 'en') setLangMode('auto', { persist: false });
         searchInput.value = w;
         syncClearButton();
         doTargetSearch(getSlot(activeLang), w, { pushHistory: true });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+    }
+    if (action === 'lookup-en') {
+        if (btn.classList.contains('ex-word') && window.getSelection?.().toString().trim()) return;
+        const w = btn.dataset.word;
+        if (!w) return;
+        if (langMode === 'target') setLangMode('auto', { persist: false });
+        searchInput.value = w;
+        syncClearButton();
+        doEnSearch(getSlot(activeLang), w, { pushHistory: true, explicitMode: 'en' });
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
     }
@@ -3654,6 +3956,10 @@ resultEl.addEventListener('click', (e) => {
     }
     if (action === 'pick-sentence-lemma') {
         resultEl._sentenceSelect?.(Number(btn.dataset.glossIdx), Number(btn.dataset.lemmaIdx));
+        return;
+    }
+    if (action === 'translate-sentence') {
+        resultEl._sentenceTranslate?.();
     }
 });
 

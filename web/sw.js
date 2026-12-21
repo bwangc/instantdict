@@ -1,11 +1,13 @@
-const SHELL_CACHE = 'instantdict-shell-v15';
+const SHELL_CACHE = 'instantdict-shell-v16';
 const DATA_CACHE = 'instantdict-data-v2';
+const MT_CACHE = 'instantdict-mt-v1';
 
 const SHELL_ASSETS = [
     './',
     './index.html',
     './styles.css',
     './app.js',
+    './translate-worker.js',
     './manifest.json',
     './icon.svg',
 ];
@@ -22,11 +24,11 @@ async function precacheCoreDictionary(dataCache) {
         if (!res.ok) return;
         await dataCache.put('./data/manifest.json', res.clone());
         const manifest = await res.json();
-        const frFiles = manifest?.fr?.files || manifest?.languages?.fr?.files;
-        if (!frFiles) return;
+        const defaultFiles = manifest?.es?.files || manifest?.languages?.es?.files || manifest?.fr?.files || manifest?.languages?.fr?.files;
+        if (!defaultFiles) return;
         const stage1Keys = ['dict10k', 'forms10k', 'reverse'];
         const urls = stage1Keys
-            .map((k) => frFiles[k])
+            .map((k) => defaultFiles[k])
             .filter(Boolean)
             .map((f) => `./${f.path}?v=${f.hash}`);
         await Promise.all(
@@ -69,7 +71,7 @@ self.addEventListener('activate', (event) => {
             .then((keys) =>
                 Promise.all(
                     keys
-                        .filter((k) => k !== SHELL_CACHE && k !== DATA_CACHE)
+                        .filter((k) => k !== SHELL_CACHE && k !== DATA_CACHE && k !== MT_CACHE)
                         .map((k) => caches.delete(k))
                 )
             )
