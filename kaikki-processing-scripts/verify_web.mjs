@@ -334,7 +334,7 @@ async function run() {
             assert(boot.title === 'instantdict', `Bad title: ${boot.title}`);
             assert(boot.activeLang === 'es' && boot.switcherOrder[0] === 'es' && boot.switcherOrder[1] === 'fr', `Expected ES default & [es, fr] order: ${JSON.stringify(boot)}`);
             assert(boot.words > 85000 && boot.forms > 500000, `Unexpected ES counts: ${JSON.stringify(boot)}`);
-            assert(JSON.stringify(boot.starters) === JSON.stringify(['aparecer', 'diccionario', 'pienso, luego existo']), `Unexpected ES starters: ${JSON.stringify(boot.starters)}`);
+            assert(JSON.stringify(boot.starters) === JSON.stringify(['aparecer', 'instantáneo', 'pienso, luego existo']), `Unexpected ES starters: ${JSON.stringify(boot.starters)}`);
             assert(!boot.hasLiveOnMain, '<main id="result"> must NOT have aria-live="polite"');
             assert(boot.bg === 'rgb(250, 249, 246)', `Expected warm paper light bg, got ${boot.bg}`);
             assert(boot.brandTop >= 80 && boot.brandTop <= 260 && boot.searchTop > boot.brandTop, `Desktop homepage should start in poised editorial hero: ${JSON.stringify(boot)}`);
@@ -363,7 +363,7 @@ async function run() {
             })()`);
             assert(frBoot.words > 85000 && frBoot.forms > 300000, `Unexpected FR counts: ${JSON.stringify(frBoot)}`);
             assert(frBoot.audioKeys.every((k) => k.split('|').length === 3), `Expected lemma|pos|form audio keys: ${JSON.stringify(frBoot.audioKeys)}`);
-            assert(JSON.stringify(frBoot.starters) === JSON.stringify(['apparaître', 'dictionnaire', 'je pense, donc je suis']), `Unexpected FR starters: ${JSON.stringify(frBoot.starters)}`);
+            assert(JSON.stringify(frBoot.starters) === JSON.stringify(['apparaître', 'instantané', 'je pense, donc je suis']), `Unexpected FR starters: ${JSON.stringify(frBoot.starters)}`);
         });
 
         // 2. Real keystrokes: ZERO Tab trap, Alt+M cycling, ARIA combobox (id + aria-activedescendant)
@@ -955,9 +955,9 @@ async function run() {
             });
             await cdp.send('Page.reload', { ignoreCache: false });
             await cdp.waitFor('window.__instantdict?.langCache?.es?.stage === "stage1" || window.__instantdict?.langCache?.es?.stage === "full"', 15000, 'Offline SW boot');
-            await searchNow('diccionario');
+            await searchNow('instantáneo');
             const offlineWord = await cdp.eval(`document.querySelector('.headword')?.textContent`);
-            assert(offlineWord === 'diccionario', `Offline SW lookup failed: got "${offlineWord}"`);
+            assert(offlineWord === 'instantáneo', `Offline SW lookup failed: got "${offlineWord}"`);
 
             // Restore network, simulate Stage 2 503 failure on fresh SW-bypassed FR full dict
             await cdp.send('Network.emulateNetworkConditions', {

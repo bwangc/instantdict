@@ -16,7 +16,7 @@ const LANG_CONFIG = {
         accents: ['é', 'è', 'ê', 'ë', 'à', 'â', 'ç', 'î', 'ï', 'ô', 'ù', 'û', 'œ'],
         starters: [
             { label: 'apparaître', query: 'apparaître' },
-            { label: 'dictionnaire', query: 'dictionnaire' },
+            { label: 'instantané', query: 'instantané' },
             { label: 'je pense, donc je suis', query: 'je pense, donc je suis' },
         ],
         persons: ['je', 'tu', 'il/elle', 'nous', 'vous', 'ils/elles'],
@@ -120,7 +120,7 @@ const LANG_CONFIG = {
         accents: ['á', 'é', 'í', 'ó', 'ú', 'ü', 'ñ'],
         starters: [
             { label: 'aparecer', query: 'aparecer' },
-            { label: 'diccionario', query: 'diccionario' },
+            { label: 'instantáneo', query: 'instantáneo' },
             { label: 'pienso, luego existo', query: 'pienso, luego existo' },
         ],
         persons: ['yo', 'tú', 'él/ella/ud.', 'nosotros', 'vosotros', 'ellos/uds.'],
