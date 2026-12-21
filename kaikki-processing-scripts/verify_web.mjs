@@ -539,6 +539,7 @@ async function run() {
                 const table = document.querySelector('.conj-table');
                 const tbodies = table.querySelectorAll('tbody');
                 const pcompTh = Array.from(table.querySelectorAll('th')).find(th => th.textContent.includes('passé composé'));
+                const sec2Headers = Array.from(tbodies[1]?.querySelectorAll('tr:nth-child(2) th') || []).map(th => th.textContent.trim());
                 const tabZeroCells = table.querySelectorAll('.conj-cell[tabindex="0"]').length;
                 const tabZeroKey = table.querySelector('.conj-cell[tabindex="0"]')?.dataset?.conjKey;
                 const initSelected = table.querySelectorAll('.is-selected').length;
@@ -552,6 +553,7 @@ async function run() {
                     sensesAboveConj: senseRect.top < conjRect.top,
                     tbodyCount: tbodies.length,
                     pcompColspan: pcompTh?.getAttribute('colspan'),
+                    sec2LastHeader: sec2Headers[sec2Headers.length - 1],
                     tabZeroCells,
                     tabZeroKey,
                     initSelected,
@@ -563,7 +565,7 @@ async function run() {
                 };
             })()`);
             assert(aller.sensesAboveConj, 'Definitions MUST render above conjugation table');
-            assert(aller.tbodyCount === 2 && aller.pcompColspan === '2', `Expected unified 6-col table with Passé composé colspan=2: ${JSON.stringify(aller)}`);
+            assert(aller.tbodyCount === 2 && aller.pcompColspan === '2' && aller.sec2LastHeader === 'passé composé', `Expected unified 6-col table with Passé composé last & colspan=2: ${JSON.stringify(aller)}`);
             assert(aller.tabZeroCells === 1 && aller.tabZeroKey === 'pres:0', `Expected roving tabindex on pres:0, got ${JSON.stringify(aller)}`);
             assert(aller.initSelected === 0 && aller.initInsp.includes('hover or click a form to inspect'), `Should NOT select a conjugation by default: ${JSON.stringify(aller)}`);
             assert(aller.hasIrregClass && aller.imperVaIrreg && aller.hoverInsp.includes('je vais') && aller.hoverInsp.includes('/vɛ/') && aller.hoverInsp.includes('irregular present stem'), `Hover inspector / irregular check wrong: ${JSON.stringify(aller)}`);
@@ -698,6 +700,7 @@ async function run() {
                 const inf = hoverText('[data-conj-key="meta:inf"]');
                 const ger = hoverText('[data-conj-key="meta:presp"]');
                 const hasCornerPastp = Boolean(region.querySelector('.conj-table [data-conj-key="meta:pastp"]'));
+                const sec2Headers = Array.from(region.querySelectorAll('.conj-table tbody:last-of-type tr:nth-child(2) th')).map(th => th.textContent.trim());
                 const inspH = (sel) => {
                     region.querySelector(sel).dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
                     return Math.round(region.querySelector('.conj-inspector').getBoundingClientRect().height);
@@ -707,11 +710,11 @@ async function run() {
                 const hImper = inspH('[data-conj-key="imper:1"]');
                 const hTense = inspH('.conj-th-btn[data-tense-tip="pres"]');
                 region.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
-                return { inf, ger, hasCornerPastp, hIdle, hImper, hTense };
+                return { inf, ger, hasCornerPastp, sec2LastHeader: sec2Headers[sec2Headers.length - 1], hIdle, hImper, hTense };
             })()`);
             assert(esCorner.inf.includes('pensar') && esCorner.inf.includes('infinitive'), `ES infinitive hover failed: ${JSON.stringify(esCorner)}`);
             assert(esCorner.ger.includes('pensando') && esCorner.ger.includes('gerund'), `ES gerund hover failed: ${JSON.stringify(esCorner)}`);
-            assert(!esCorner.hasCornerPastp, `ES desktop corner should omit past participle: ${JSON.stringify(esCorner)}`);
+            assert(!esCorner.hasCornerPastp && esCorner.sec2LastHeader === 'perfecto', `ES desktop section 2 should omit corner pastp & put perfecto last: ${JSON.stringify(esCorner)}`);
             assert(Math.abs(esCorner.hImper - esCorner.hIdle) <= 2 && Math.abs(esCorner.hTense - esCorner.hIdle) <= 2, `Inspector height jumped across states: ${JSON.stringify(esCorner)}`);
             if (SCREENSHOTS_DIR) {
                 await cdp.eval(`document.querySelector('.conj-region').scrollIntoView({ block: 'end' })`);

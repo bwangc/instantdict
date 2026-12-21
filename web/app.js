@@ -1549,10 +1549,10 @@ function extractFrConjugationData(entry, slot) {
         metaForms,
         sections: [
             ['pres', 'imp', 'fut', 'cond', 'subj'],
-            ['pcomp', 'psim', 'simp', 'imper'],
+            ['psim', 'simp', 'imper', 'pcomp'],
         ],
         wideTense: 'pcomp',
-        allTenses: ['pres', 'imp', 'fut', 'cond', 'subj', 'pcomp', 'psim', 'simp', 'imper'],
+        allTenses: ['pres', 'imp', 'fut', 'cond', 'subj', 'psim', 'simp', 'imper', 'pcomp'],
     };
 }
 
@@ -1690,10 +1690,10 @@ function extractEsConjugationData(entry, slot) {
         metaForms,
         sections: [
             ['pres', 'pret', 'imp', 'fut', 'cond'],
-            ['perf', 'subj', 'simp', 'imper'],
+            ['subj', 'simp', 'imper', 'perf'],
         ],
         wideTense: 'perf',
-        allTenses: ['pres', 'pret', 'imp', 'fut', 'cond', 'perf', 'subj', 'simp', 'imper'],
+        allTenses: ['pres', 'pret', 'imp', 'fut', 'cond', 'subj', 'simp', 'imper', 'perf'],
     };
 }
 
