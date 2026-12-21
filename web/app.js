@@ -1842,17 +1842,8 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
 
     const renderCorner2 = () => {
         const p1 = conj.metaForms?.presp;
-        const p2 = conj.metaForms?.pastp;
-        if (!p1 && !p2) return `<span class="conj-corner">—</span>`;
-        const parts = [];
-        if (p1) {
-            parts.push(`<button type="button" class="conj-corner-part" data-conj-key="meta:presp" lang="${lang}">${escapeHtml(p1.form)}</button>`);
-        }
-        if (p2) {
-            const tierCls = p2.tier === 2 ? ' form--irregular' : p2.tier === 1 ? ' form--pattern' : '';
-            parts.push(`<button type="button" class="conj-corner-part${tierCls}" data-conj-key="meta:pastp" lang="${lang}">${escapeHtml(p2.form)}</button>`);
-        }
-        return `<span class="conj-corner-group">${parts.join('')}</span>`;
+        if (!p1) return `<span class="conj-corner">—</span>`;
+        return `<button type="button" class="conj-th-btn conj-corner-btn" data-conj-key="meta:presp" lang="${lang}">${escapeHtml(p1.form)}</button>`;
     };
 
     const renderHeaderRow = (cornerHtml, tenseKeys) => {
@@ -1934,7 +1925,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         const hadSelection = Boolean(selectedKey || selectedTense);
         selectedKey = null;
         selectedTense = null;
-        region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected, .conj-corner-part.is-selected').forEach((el) => el.classList.remove('is-selected'));
+        region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected').forEach((el) => el.classList.remove('is-selected'));
         if (hadSelection || !inspContent.querySelector('.insp-empty')) {
             renderInspectorEmpty();
         }
@@ -2020,7 +2011,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         if (!cellsByKey.has(key)) return;
         selectedKey = key;
         selectedTense = null;
-        region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected, .conj-corner-part.is-selected').forEach((el) => el.classList.remove('is-selected'));
+        region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected').forEach((el) => el.classList.remove('is-selected'));
         if (!key.startsWith('meta:')) {
             region.querySelectorAll('.conj-table .conj-cell[tabindex="0"]').forEach((el) => { el.tabIndex = -1; });
         }
@@ -2041,7 +2032,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
         if (!cfg.tenseMeta[tk]) return;
         selectedKey = null;
         selectedTense = tk;
-        region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected, .conj-corner-part.is-selected').forEach((el) => el.classList.remove('is-selected'));
+        region.querySelectorAll('.conj-cell.is-selected, .conj-th-btn.is-selected').forEach((el) => el.classList.remove('is-selected'));
         const th = region.querySelector(`.conj-th-btn[data-tense-tip="${CSS.escape(tk)}"]`);
         if (th) th.classList.add('is-selected');
         renderInspectorForTense(tk, { announce });
@@ -2108,9 +2099,7 @@ function buildConjugationPlate(entry, { lang, slot, matchedForm = null }) {
             selectCellKey(cell.dataset.conjKey, { announce: true });
             return;
         }
-        if (!e.target.closest('.conj-corner-group')) {
-            clearSelection();
-        }
+        clearSelection();
     });
 
     mobileSelect.addEventListener('change', () => {

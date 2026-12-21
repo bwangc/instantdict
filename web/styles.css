@@ -797,32 +797,6 @@ svg { flex-shrink: 0; }
     box-shadow: inset 0 0 0 2px var(--accent);
 }
 
-.conj-corner-group {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 1px;
-    padding: 4px 6px;
-}
-
-.conj-corner-part {
-    padding: 2px 4px;
-    border-radius: 4px;
-    font: italic 400 .75rem/1.25 var(--sans);
-    color: var(--muted);
-    text-align: left;
-}
-
-.conj-corner-part.form--irregular { color: var(--irregular); }
-.conj-corner-part:hover { background: var(--hover); color: var(--accent); }
-.conj-corner-part.form--irregular:hover { color: var(--irregular); }
-.conj-corner-part.is-selected {
-    background: var(--selected);
-    color: var(--accent);
-    box-shadow: inset 0 0 0 2px var(--accent);
-}
-.conj-corner-part.form--irregular.is-selected { color: var(--irregular); }
-
 .conj-table tr:has(td) > :first-child:not([colspan]),
 .conj-mobile-table tr > :first-child {
     padding-inline: 10px;

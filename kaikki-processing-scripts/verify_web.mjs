@@ -593,7 +593,7 @@ async function run() {
             assert(clickOutside.afterInspClickSel >= 1, `Clicking inside inspector should keep selection: ${JSON.stringify(clickOutside)}`);
             assert(clickOutside.afterOutsideSel === 0 && clickOutside.afterOutsideInsp.includes('hover or click a form to inspect'), `Clicking outside should clear selection: ${JSON.stringify(clickOutside)}`);
 
-            // Mouseover infinitive, present participle, and past participle corner buttons!
+            // Mouseover infinitive & present participle corner buttons (past participle omitted since passé composé shows it)
             const cornerTips = await cdp.eval(`(() => {
                 const region = document.querySelector('.conj-region');
                 const hoverText = (sel) => {
@@ -603,13 +603,13 @@ async function run() {
                 };
                 const inf = hoverText('[data-conj-key="meta:inf"]');
                 const presp = hoverText('[data-conj-key="meta:presp"]');
-                const pastp = hoverText('[data-conj-key="meta:pastp"]');
+                const hasCornerPastp = Boolean(region.querySelector('.conj-table [data-conj-key="meta:pastp"]'));
                 region.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
-                return { inf, presp, pastp };
+                return { inf, presp, hasCornerPastp };
             })()`);
             assert(cornerTips.inf.includes('aller') && cornerTips.inf.includes('infinitive'), `Infinitive hover failed: ${JSON.stringify(cornerTips)}`);
             assert(cornerTips.presp.includes('allant') && cornerTips.presp.includes('present participle'), `Present participle hover failed: ${JSON.stringify(cornerTips)}`);
-            assert(cornerTips.pastp.includes('allé') && cornerTips.pastp.includes('past participle'), `Past participle hover failed: ${JSON.stringify(cornerTips)}`);
+            assert(!cornerTips.hasCornerPastp, `Desktop corner should omit past participle: ${JSON.stringify(cornerTips)}`);
 
             // Roving ArrowRight moves focus & updates inspector
             await cdp.eval(`document.querySelector('.conj-table .conj-cell[tabindex="0"]').focus()`);
@@ -697,7 +697,7 @@ async function run() {
                 };
                 const inf = hoverText('[data-conj-key="meta:inf"]');
                 const ger = hoverText('[data-conj-key="meta:presp"]');
-                const pp = hoverText('[data-conj-key="meta:pastp"]');
+                const hasCornerPastp = Boolean(region.querySelector('.conj-table [data-conj-key="meta:pastp"]'));
                 const inspH = (sel) => {
                     region.querySelector(sel).dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
                     return Math.round(region.querySelector('.conj-inspector').getBoundingClientRect().height);
@@ -707,11 +707,11 @@ async function run() {
                 const hImper = inspH('[data-conj-key="imper:1"]');
                 const hTense = inspH('.conj-th-btn[data-tense-tip="pres"]');
                 region.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
-                return { inf, ger, pp, hIdle, hImper, hTense };
+                return { inf, ger, hasCornerPastp, hIdle, hImper, hTense };
             })()`);
             assert(esCorner.inf.includes('pensar') && esCorner.inf.includes('infinitive'), `ES infinitive hover failed: ${JSON.stringify(esCorner)}`);
             assert(esCorner.ger.includes('pensando') && esCorner.ger.includes('gerund'), `ES gerund hover failed: ${JSON.stringify(esCorner)}`);
-            assert(esCorner.pp.includes('pensado') && esCorner.pp.includes('past participle'), `ES past participle hover failed: ${JSON.stringify(esCorner)}`);
+            assert(!esCorner.hasCornerPastp, `ES desktop corner should omit past participle: ${JSON.stringify(esCorner)}`);
             assert(Math.abs(esCorner.hImper - esCorner.hIdle) <= 2 && Math.abs(esCorner.hTense - esCorner.hIdle) <= 2, `Inspector height jumped across states: ${JSON.stringify(esCorner)}`);
             if (SCREENSHOTS_DIR) {
                 await cdp.eval(`document.querySelector('.conj-region').scrollIntoView({ block: 'end' })`);
