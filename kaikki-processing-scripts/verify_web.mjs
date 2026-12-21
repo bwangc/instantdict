@@ -313,17 +313,18 @@ async function run() {
             })()`);
         };
 
-        // 1. Two-stage versioned boot, Home Light + Dark themes, SW registration
-        await check('Versioned boot, editorial Home (Light + Dark) & SW registration', async () => {
-            await cdp.waitFor('window.__instantdict?.langCache?.fr?.stage === "full"', 20000, 'FR Stage 2 ready');
+        // 1. Two-stage versioned boot (ES default, ES -> FR order), Home Light + Dark themes, SW registration
+        await check('Versioned boot (ES default, ES→FR order), editorial Home (Light + Dark) & SW registration', async () => {
+            await cdp.waitFor('window.__instantdict?.langCache?.es?.stage === "full"', 25000, 'ES Stage 2 ready');
             const boot = await cdp.eval(`(() => {
-                const fr = window.__instantdict.langCache.fr;
+                const es = window.__instantdict.langCache.es;
                 return {
                     title: document.title,
-                    words: fr.wordList.length,
-                    forms: Object.keys(fr.formIndex).length,
-                    audioKeys: Object.keys(fr.formAudio).slice(0, 5),
-                    starters: document.querySelectorAll('#starterRow button').length,
+                    activeLang: window.__instantdict.activeLang,
+                    switcherOrder: Array.from(document.querySelectorAll('#langSwitcher .lang-seg')).map(b => b.dataset.dictLang),
+                    words: es.wordList.length,
+                    forms: Object.keys(es.formIndex).length,
+                    starters: Array.from(document.querySelectorAll('#starterRow button')).map(b => b.textContent),
                     bg: getComputedStyle(document.body).backgroundColor,
                     hasLiveOnMain: document.getElementById('result').hasAttribute('aria-live'),
                     searchTop: document.querySelector('.search-box').getBoundingClientRect().top,
@@ -331,9 +332,9 @@ async function run() {
                 };
             })()`);
             assert(boot.title === 'instantdict', `Bad title: ${boot.title}`);
-            assert(boot.words > 85000 && boot.forms > 300000, `Unexpected FR counts: ${JSON.stringify(boot)}`);
-            assert(boot.audioKeys.every((k) => k.split('|').length === 3), `Expected lemma|pos|form audio keys: ${JSON.stringify(boot.audioKeys)}`);
-            assert(boot.starters === 3, `Expected 3 starter examples, got ${boot.starters}`);
+            assert(boot.activeLang === 'es' && boot.switcherOrder[0] === 'es' && boot.switcherOrder[1] === 'fr', `Expected ES default & [es, fr] order: ${JSON.stringify(boot)}`);
+            assert(boot.words > 85000 && boot.forms > 500000, `Unexpected ES counts: ${JSON.stringify(boot)}`);
+            assert(JSON.stringify(boot.starters) === JSON.stringify(['aparecer', 'diccionario', 'pienso, luego existo']), `Unexpected ES starters: ${JSON.stringify(boot.starters)}`);
             assert(!boot.hasLiveOnMain, '<main id="result"> must NOT have aria-live="polite"');
             assert(boot.bg === 'rgb(250, 249, 246)', `Expected warm paper light bg, got ${boot.bg}`);
             assert(boot.brandTop >= 80 && boot.brandTop <= 260 && boot.searchTop > boot.brandTop, `Desktop homepage should start in poised editorial hero: ${JSON.stringify(boot)}`);
@@ -346,6 +347,23 @@ async function run() {
             assert(darkBg === 'rgb(20, 20, 22)', `Expected neutral dark bg #141416, got ${darkBg}`);
             if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '02-home-dark.png'));
             await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+
+            // Switch ES -> FR via radiogroup ArrowRight and verify FR starters & homograph-safe audio keys
+            await cdp.eval(`document.querySelector('.lang-seg[data-dict-lang="es"]').focus()`);
+            await cdp.keyPress('ArrowRight', 'ArrowRight', 39);
+            await cdp.waitFor('window.__instantdict.activeLang === "fr" && window.__instantdict.langCache.fr.stage === "full"', 25000, 'FR Stage 2 ready');
+            const frBoot = await cdp.eval(`(() => {
+                const fr = window.__instantdict.langCache.fr;
+                return {
+                    words: fr.wordList.length,
+                    forms: Object.keys(fr.formIndex).length,
+                    audioKeys: Object.keys(fr.formAudio).slice(0, 5),
+                    starters: Array.from(document.querySelectorAll('#starterRow button')).map(b => b.textContent),
+                };
+            })()`);
+            assert(frBoot.words > 85000 && frBoot.forms > 300000, `Unexpected FR counts: ${JSON.stringify(frBoot)}`);
+            assert(frBoot.audioKeys.every((k) => k.split('|').length === 3), `Expected lemma|pos|form audio keys: ${JSON.stringify(frBoot.audioKeys)}`);
+            assert(JSON.stringify(frBoot.starters) === JSON.stringify(['apparaître', 'dictionnaire', 'je pense, donc je suis']), `Unexpected FR starters: ${JSON.stringify(frBoot.starters)}`);
         });
 
         // 2. Real keystrokes: ZERO Tab trap, Alt+M cycling, ARIA combobox (id + aria-activedescendant)
@@ -621,13 +639,25 @@ async function run() {
             await cdp.eval(`document.querySelector('[data-disclosure="conj"] .disclosure-trigger').click()`);
             const arrIrregCount = await cdp.eval(`document.querySelectorAll('.conj-table .form--irregular').length`);
             assert(arrIrregCount === 0, `arriver should have 0 irregular cells (être aux is not irregular), got ${arrIrregCount}`);
+
+            // FR starter sentence "je pense, donc je suis" gets BOTH interlinear breakdown AND phrase gloss
+            await searchNow('je pense, donc je suis');
+            const frPhraseSent = await cdp.eval(`(() => ({
+                words: Array.from(document.querySelectorAll('.gloss-word')).map(b => b.textContent),
+                unknowns: document.querySelectorAll('.sentence-unknown').length,
+                phraseGloss: document.querySelector('.sentence-phrase-gloss')?.textContent || '',
+                detailHead: document.querySelector('#sentenceDetail .headword')?.textContent || '',
+            }))()`);
+            assert(frPhraseSent.unknowns === 0 && frPhraseSent.words.join(' ') === 'je pense donc je suis', `FR starter sentence breakdown failed: ${JSON.stringify(frPhraseSent)}`);
+            assert(frPhraseSent.phraseGloss.includes('I think, therefore I am'), `FR starter sentence missing phrase gloss: ${JSON.stringify(frPhraseSent)}`);
+            assert(frPhraseSent.detailHead === 'penser', `FR starter sentence should select penser, got ${frPhraseSent.detailHead}`);
         });
 
         // 5. Spanish switcher (radiogroup arrow key), lemma-first pienso->pensar (Dark mode), hablò accent strictness, dame enclitic, levantarse & sentence gloss
         await check('Spanish switch, pienso→pensar #1 (Dark), habló/dame/levantarse & de-boxed sentence', async () => {
-            // Test radiogroup ArrowRight switching FR -> ES
+            // Test radiogroup ArrowLeft switching FR -> ES
             await cdp.eval(`document.querySelector('.lang-seg[data-dict-lang="fr"]').focus()`);
-            await cdp.keyPress('ArrowRight', 'ArrowRight', 39);
+            await cdp.keyPress('ArrowLeft', 'ArrowLeft', 37);
             await cdp.waitFor('window.__instantdict.activeLang === "es" && window.__instantdict.langCache.es.stage === "full"', 25000, 'ES full ready');
 
             // Frequency-ordered ES autocomplete: "pe" -> pero/pensar/perder (not pecado/pecar), "es" -> estar/eso/esto
@@ -734,6 +764,18 @@ async function run() {
             assert(sent.casaGloss.toLowerCase().includes('house'), `"la casa" must gloss as house, not marry! Got: ${sent.casaGloss}`);
             assert(sent.lemmaTabs.includes('ir') && sent.lemmaTabs.includes('ser'), `Clicking "fui" should show ir & ser tabs, got ${JSON.stringify(sent.lemmaTabs)}`);
             if (SCREENSHOTS_DIR) await cdp.screenshot(path.join(SCREENSHOTS_DIR, '06-es-sentence-light.png'));
+
+            // ES starter sentence "pienso, luego existo" gets BOTH interlinear breakdown AND phrase gloss
+            await searchNow('pienso, luego existo');
+            const esPhraseSent = await cdp.eval(`(() => ({
+                words: Array.from(document.querySelectorAll('.gloss-word')).map(b => b.textContent),
+                unknowns: document.querySelectorAll('.sentence-unknown').length,
+                phraseGloss: document.querySelector('.sentence-phrase-gloss')?.textContent || '',
+                detailHead: document.querySelector('#sentenceDetail .headword')?.textContent || '',
+            }))()`);
+            assert(esPhraseSent.unknowns === 0 && esPhraseSent.words.join(' ') === 'pienso luego existo', `ES starter sentence breakdown failed: ${JSON.stringify(esPhraseSent)}`);
+            assert(esPhraseSent.phraseGloss.includes('I think, therefore I am'), `ES starter sentence missing phrase gloss: ${JSON.stringify(esPhraseSent)}`);
+            assert(esPhraseSent.detailHead === 'pensar', `ES starter sentence should select pensar, got ${esPhraseSent.detailHead}`);
         });
 
         // 6. Strict Conjugation Drill (<dialog>, vosotros OFF by default, accent-stripped wrong-form rejected, Skip/See table, Anki TSV)
@@ -903,33 +945,33 @@ async function run() {
             const savedModeAfterUrl = await cdp.eval(`localStorage.getItem('instantdict_mode_v4')`);
             assert(savedModeAfterUrl === 'auto', `Shared ?lang=en URL overwrote localStorage mode to "${savedModeAfterUrl}"`);
 
-            // Real offline reload via Service Worker (precached shell + FR 10k data!)
+            // Real offline reload via Service Worker (precached shell + ES 10k data!)
+            await cdp.eval(`localStorage.setItem('instantdict_dict_lang_v4', 'es')`);
             await cdp.send('Page.navigate', { url: `${baseUrl}/` });
-            await cdp.waitFor('window.__instantdict?.langCache?.fr?.stage === "full"', 15000, 'FR cached before offline');
+            await cdp.waitFor('window.__instantdict?.langCache?.es?.stage === "full"', 15000, 'ES cached before offline');
             await new Promise((r) => setTimeout(r, 300));
             await cdp.send('Network.emulateNetworkConditions', {
                 offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0,
             });
             await cdp.send('Page.reload', { ignoreCache: false });
-            await cdp.waitFor('window.__instantdict?.langCache?.fr?.stage === "stage1" || window.__instantdict?.langCache?.fr?.stage === "full"', 15000, 'Offline SW boot');
-            await searchNow('cœur');
+            await cdp.waitFor('window.__instantdict?.langCache?.es?.stage === "stage1" || window.__instantdict?.langCache?.es?.stage === "full"', 15000, 'Offline SW boot');
+            await searchNow('diccionario');
             const offlineWord = await cdp.eval(`document.querySelector('.headword')?.textContent`);
-            assert(offlineWord === 'cœur', `Offline SW lookup failed: got "${offlineWord}"`);
+            assert(offlineWord === 'diccionario', `Offline SW lookup failed: got "${offlineWord}"`);
 
-            // Restore network, simulate Stage 2 503 failure on fresh SW-bypassed ES full dict
+            // Restore network, simulate Stage 2 503 failure on fresh SW-bypassed FR full dict
             await cdp.send('Network.emulateNetworkConditions', {
                 offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
             });
-            // Clear data cache for es-dict.json.gz so our 503 block actually triggers Stage 2 failure
-            await cdp.eval(`caches.open('instantdict-data-v2').then(c => c.keys().then(ks => Promise.all(ks.filter(k => k.url.includes('es-dict.json.gz')).map(k => c.delete(k)))))`);
-            blockedPaths.add('/data/es-dict.json.gz');
-            await cdp.send('Page.navigate', { url: `${baseUrl}/?l=es&q=casa` });
-            await cdp.waitFor('window.__instantdict?.langCache?.es?.stage === "stage1" && document.querySelector("#status button[data-action=\\"retry-stage2\\"]")', 15000, 'Stage 2 error recovery with Retry button');
-            const stage2Stuck = await cdp.eval(`window.__instantdict.langCache.es.stage`);
+            await cdp.eval(`caches.open('instantdict-data-v2').then(c => c.keys().then(ks => Promise.all(ks.filter(k => k.url.includes('fr-dict.json.gz')).map(k => c.delete(k)))))`);
+            blockedPaths.add('/data/fr-dict.json.gz');
+            await cdp.send('Page.navigate', { url: `${baseUrl}/?l=fr&q=cœur` });
+            await cdp.waitFor('window.__instantdict?.langCache?.fr?.stage === "stage1" && document.querySelector("#status button[data-action=\\"retry-stage2\\"]")', 15000, 'Stage 2 error recovery with Retry button');
+            const stage2Stuck = await cdp.eval(`window.__instantdict.langCache.fr.stage`);
             assert(stage2Stuck === 'stage1', `Stage 2 error left stage stuck at "${stage2Stuck}"`);
-            blockedPaths.delete('/data/es-dict.json.gz');
+            blockedPaths.delete('/data/fr-dict.json.gz');
             await cdp.eval(`document.querySelector('#status button[data-action="retry-stage2"]').click()`);
-            await cdp.waitFor('window.__instantdict?.langCache?.es?.stage === "full"', 15000, 'Stage 2 retry succeeded');
+            await cdp.waitFor('window.__instantdict?.langCache?.fr?.stage === "full"', 15000, 'Stage 2 retry succeeded');
         });
 
         // 9. XSS safety & zero page/HTTP errors

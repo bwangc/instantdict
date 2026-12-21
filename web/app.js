@@ -15,9 +15,9 @@ const LANG_CONFIG = {
         regionTts: { FR: 'fr-FR', QC: 'fr-CA', CH: 'fr-CH', BE: 'fr-BE' },
         accents: ['é', 'è', 'ê', 'ë', 'à', 'â', 'ç', 'î', 'ï', 'ô', 'ù', 'û', 'œ'],
         starters: [
-            { label: 'cœur', query: 'cœur' },
-            { label: 'vais', query: 'vais' },
-            { label: 'Je vais à la maison', query: 'Je vais à la maison' },
+            { label: 'apparaître', query: 'apparaître' },
+            { label: 'dictionnaire', query: 'dictionnaire' },
+            { label: 'je pense, donc je suis', query: 'je pense, donc je suis' },
         ],
         persons: ['je', 'tu', 'il/elle', 'nous', 'vous', 'ils/elles'],
         personLabels: ['1st person singular', '2nd person singular', '3rd person singular', '1st person plural', '2nd person plural', '3rd person plural'],
@@ -119,9 +119,9 @@ const LANG_CONFIG = {
         regionTts: { ES: 'es-ES', MX: 'es-MX', AR: 'es-AR', CO: 'es-CO', CL: 'es-CL', PE: 'es-PE', VE: 'es-VE', LATAM: 'es-419' },
         accents: ['á', 'é', 'í', 'ó', 'ú', 'ü', 'ñ'],
         starters: [
-            { label: 'corazón', query: 'corazón' },
-            { label: 'pienso', query: 'pienso' },
-            { label: 'No fui a la casa ayer', query: 'No fui a la casa ayer' },
+            { label: 'aparecer', query: 'aparecer' },
+            { label: 'diccionario', query: 'diccionario' },
+            { label: 'pienso, luego existo', query: 'pienso, luego existo' },
         ],
         persons: ['yo', 'tú', 'él/ella/ud.', 'nosotros', 'vosotros', 'ellos/uds.'],
         personLabels: ['1st person singular', '2nd person singular', '3rd person singular', '1st person plural', '2nd person plural', '3rd person plural'],
@@ -291,7 +291,7 @@ const langCache = { fr: createLangSlot('fr'), es: createLangSlot('es') };
 let dataManifest = null;
 let manifestPromise = null;
 
-let activeLang = 'fr';
+let activeLang = 'es';
 let langMode = 'auto'; // 'auto' | 'target' | 'en'
 let selectedIdx = -1;
 let currentSuggestions = [];
@@ -694,7 +694,7 @@ function parseUrlParams() {
 
 function updateUrl(query, mode = langMode, pushHistory = false) {
     const params = new URLSearchParams();
-    if (activeLang !== 'fr') params.set('l', activeLang);
+    if (activeLang !== 'es') params.set('l', activeLang);
     if (query) params.set('q', query);
     if (mode !== 'auto') params.set('lang', mode === 'target' ? activeLang : 'en');
     const qs = params.toString();
@@ -1181,8 +1181,14 @@ function isSentenceQuery(slot, query) {
     const trimmed = query.trim();
     const tokens = trimmed.match(/[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*/gu) || [];
     if (tokens.length < 2) return false;
-    // Exact dictionary phrase (e.g. "pomme de terre", "par cœur", "por favor") is NOT a sentence.
-    if (slot.dict?.words?.[trimmed.toLowerCase()]) return false;
+    // Exact dictionary lexical items (e.g. "pomme de terre", "par cœur", "por favor") are NOT sentences,
+    // while 3+ word dictionary phrases/proverbs (e.g. "pienso, luego existo", "je pense, donc je suis")
+    // still get a full interlinear breakdown alongside their idiomatic phrase translation.
+    const exactEntries = slot.dict?.words?.[trimmed.toLowerCase()];
+    if (exactEntries?.length) {
+        const isSentencePhrase = tokens.length >= 3 && exactEntries.every((e) => e.pos === 'phrase' || e.pos === 'proverb');
+        if (!isSentencePhrase) return false;
+    }
     if (langMode === 'auto' && slot.enIndex?.[trimmed.toLowerCase()]) return false;
 
     // P1 fix: prevent 2-word English phrases ("a dog", "the house") from triggering target sentence glossing.
@@ -2506,7 +2512,13 @@ function renderSentenceBreakdown(slot, sentence, { pushHistory = false } = {}) {
         ? `<p class="alt-banner">${unknownCount} unrecognized ${unknownCount === 1 ? 'word' : 'words'}</p>`
         : '';
 
-    resultEl.innerHTML = `<section class="sentence-block" aria-label="Sentence breakdown">${unknownNote}<div class="sentence-flow" lang="${slot.code}">${flowHtml}</div><div class="sentence-detail" id="sentenceDetail"></div></section>`;
+    const exactPhrase = slot.dict?.words?.[sentence.trim().toLowerCase()]
+        ?.find((e) => (e.pos === 'phrase' || e.pos === 'proverb') && e.senses?.[0]?.gloss);
+    const phraseNote = exactPhrase
+        ? `<p class="sentence-phrase-gloss"><span class="sentence-phrase-tag">${escapeHtml(exactPhrase.pos)}</span><span aria-hidden="true"> · </span>${escapeHtml(exactPhrase.senses[0].gloss)}</p>`
+        : '';
+
+    resultEl.innerHTML = `<section class="sentence-block" aria-label="Sentence breakdown">${unknownNote}<div class="sentence-flow" lang="${slot.code}">${flowHtml}</div>${phraseNote}<div class="sentence-detail" id="sentenceDetail"></div></section>`;
 
     const detailEl = document.getElementById('sentenceDetail');
     const showTokenDetail = (idx, lemmaPick = 0) => {
@@ -3848,7 +3860,7 @@ window.addEventListener('popstate', () => {
         return;
     }
     const { dictLang, query, mode } = parseUrlParams();
-    const nextLang = dictLang || 'fr';
+    const nextLang = dictLang || 'es';
     const nextMode = mode || 'auto';
     switchDictionaryLanguage(nextLang, { pushHistory: false, nextQuery: query, nextMode, persistLang: false });
 });

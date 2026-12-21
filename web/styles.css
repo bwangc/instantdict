@@ -1019,6 +1019,17 @@ td.conj-cell { width: auto; padding: 8px 10px; cursor: pointer; }
     border-bottom-color: var(--accent);
 }
 
+.sentence-phrase-gloss {
+    margin-top: 14px;
+    font: 400 .9375rem/1.5 var(--sans);
+    color: var(--ink);
+}
+
+.sentence-phrase-tag {
+    color: var(--muted);
+    font-size: .8125rem;
+}
+
 .sentence-detail {
     margin-top: 24px;
     padding-top: 24px;

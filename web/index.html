@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#faf9f6" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#141416" media="(prefers-color-scheme: dark)">
-    <meta name="description" content="Instant offline-capable French &amp; Spanish ↔ English dictionary with smart conjugations, regional audio, idioms, and sentence breakdown.">
+    <meta name="description" content="Instant offline-capable Spanish &amp; French ↔ English dictionary with smart conjugations, regional audio, idioms, and sentence breakdown.">
     <title>instantdict</title>
     <link rel="icon" type="image/svg+xml" href="icon.svg">
     <link rel="manifest" href="manifest.json">
@@ -14,8 +14,8 @@
 <body>
     <header class="top-chrome">
         <div class="lang-switcher" id="langSwitcher" role="radiogroup" aria-label="dictionary language">
-            <button type="button" class="lang-seg active" data-dict-lang="fr" role="radio" aria-checked="true" tabindex="0">fr</button>
-            <button type="button" class="lang-seg" data-dict-lang="es" role="radio" aria-checked="false" tabindex="-1">es</button>
+            <button type="button" class="lang-seg active" data-dict-lang="es" role="radio" aria-checked="true" tabindex="0">es</button>
+            <button type="button" class="lang-seg" data-dict-lang="fr" role="radio" aria-checked="false" tabindex="-1">fr</button>
         </div>
         <div class="utility-bar" role="group" aria-label="dictionary tools">
             <button type="button" class="util-btn" id="savedOpenBtn" aria-label="saved words">
@@ -34,7 +34,7 @@
         <h1 class="wordmark-heading"><button type="button" id="brand" class="wordmark">instantdict</button></h1>
         <div class="search-box">
             <input type="search" id="search" enterkeyhint="search"
-                placeholder="search french, english, or a sentence…"
+                placeholder="search spanish, english, or a sentence…"
                 autocomplete="off" spellcheck="false" role="combobox"
                 aria-autocomplete="list" aria-expanded="false" aria-controls="suggestions" aria-label="search dictionary">
             <button type="button" class="clear-btn" id="clearBtn" aria-label="clear search" hidden>&times;</button>
@@ -70,7 +70,7 @@
 
     <dialog id="drillModal" class="modal-dialog drill-dialog" aria-labelledby="drillModalTitle">
         <header class="modal-header">
-            <h2 id="drillModalTitle">french drill</h2>
+            <h2 id="drillModalTitle">spanish drill</h2>
             <button type="button" class="modal-close" data-close-modal aria-label="close">&times;</button>
         </header>
         <div class="drill-config-row">
