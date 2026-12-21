@@ -800,10 +800,15 @@ async function ensureLangLoaded(code) {
         if (slot.stage === 'stage1') ensureLangFull(code);
         return slot;
     }
-    if (slot.stage1Promise) return slot.stage1Promise;
+    if (slot.stage1Promise) {
+        if (activeLang === code && searchInput.value.trim()) {
+            setStatus(`loading ${getCfg(code).name} dictionary…`);
+        }
+        return slot.stage1Promise;
+    }
 
     slot.stage = 'loading1';
-    if (activeLang === code) {
+    if (activeLang === code && searchInput.value.trim()) {
         setStatus(`loading ${getCfg(code).name} dictionary…`);
     }
 
@@ -983,6 +988,7 @@ function clearResultsView({ toHome = true, animateHome = true } = {}) {
     renderedEntries.clear();
     lastQueryState = null;
     if (toHome) {
+        if (!statusEl.classList.contains('error')) setStatus('');
         const wasSearching = searchContainer.classList.contains('has-results');
         clearTimeout(layoutAnimTimer);
         searchContainer.classList.remove('has-results', 'search-entering');
@@ -3035,6 +3041,7 @@ function runQuery(rawQuery, { pushHistory = false, showSuggestions = false } = {
         return;
     }
     if (slot.stage === 'idle' || slot.stage === 'loading1' || slot.stage === 'error') {
+        setStatus(`loading ${getCfg(activeLang).name} dictionary…`);
         ensureLangLoaded(activeLang);
         return;
     }
@@ -3734,7 +3741,11 @@ searchInput.addEventListener('input', () => {
     }
     enterSearchMode({ animate: true });
     const slot = getSlot(activeLang);
-    if (slot.stage !== 'stage1' && slot.stage !== 'loading2' && slot.stage !== 'full') return;
+    if (slot.stage !== 'stage1' && slot.stage !== 'loading2' && slot.stage !== 'full') {
+        setStatus(`loading ${getCfg(activeLang).name} dictionary…`);
+        if (slot.stage === 'idle' || slot.stage === 'error') ensureLangLoaded(activeLang);
+        return;
+    }
 
     // Immediate suggestions update on single-word typing; debounced full render!
     if (!q.includes(' ')) updateSuggestions(slot, q);
